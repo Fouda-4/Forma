@@ -26,8 +26,11 @@ const RECORD_TTL_MS = 24 * 60 * 60 * 1000;
 // A claim older than this belongs to a request that died (process crash); a
 // repeat may take it over. Long enough that no live save is ever taken over.
 const LEASE_MS = 5 * 60 * 1000;
-// Larger answers are not kept whole; a repeat gets a short "already recorded" answer.
-const MAX_STORED_BYTES = 512 * 1024;
+// Answers are kept whole up to this size (well under MongoDB's 16MB document
+// limit; a payment answer carries the whole member). Anything larger, which no
+// dashboard save returns today, is replayed as a short "already recorded" answer
+// with the same status.
+const MAX_STORED_BYTES = 8 * 1024 * 1024;
 const KEY_RE = /^[A-Za-z0-9_-]{8,80}$/;
 
 function readKey(req) {
@@ -212,5 +215,6 @@ module.exports = {
     HEADER,
     RECORD_TTL_MS,
     LEASE_MS,
+    MAX_STORED_BYTES,
     _internals: { hashBody, routeScope, stableStringify },
 };

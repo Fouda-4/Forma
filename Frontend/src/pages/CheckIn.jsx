@@ -485,7 +485,9 @@ export default function CheckIn() {
         : { ...checkInPayload(), ...extra };
       const r = await checkInByBarcode(identifier, body, { idempotencyKey: checkInKey.key(`scan:${identifier}`) });
       checkInKey.settle();
-      const okMsg = r.data.message || t('Check-in recorded');
+      const okMsg = r.data.duplicate
+        ? t('Already checked in a moment ago. No second visit was recorded.')
+        : (r.data.message || t('Check-in recorded'));
       setResult({ ok: true, msg: okMsg });
       toast.success(okMsg);
       playCheckInSound('success');
@@ -712,7 +714,7 @@ export default function CheckIn() {
         idempotencyKey: checkInKey.key(`member:${memberLookupId(member)}`),
       });
       checkInKey.settle();
-      setResult({ ok: true, msg: r.data.message });
+      setResult({ ok: true, msg: r.data.duplicate ? t('Already checked in a moment ago. No second visit was recorded.') : r.data.message });
       const u = await getMemberProfile(memberLookupId(member));
       setMember(u.data.member);
       refreshBoard({ notify: false, memberId: member.systemId });

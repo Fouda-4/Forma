@@ -1322,6 +1322,47 @@ async function checkInTypeRequiredPayload(member, options, coachName = null) {
 // Without it, more than one active choice (multiple package categories and/or PT) returns
 // 409 CHECKIN_TYPE_REQUIRED so the desk can ask what the member is attending.
 // Coaches never check in membership packages; they use the PT session check-in.
+// Same member, same desk branch, within this window: a repeat, not a new visit.
+const CHECKIN_REPEAT_WINDOW_MS = 2 * 60 * 1000;
+
+/**
+ * The member's gym check-in at this branch in the last CHECKIN_REPEAT_WINDOW_MS,
+ * as a check-in answer (duplicate: true), or null. With a type, only a check-in
+ * of that activity counts ("Member checked in · crossfit" is not a gym repeat).
+ * Never blocks a check-in: any lookup problem returns null.
+ */
+async function findRecentCheckIn(query, { now, locationId, type }) {
+    try {
+        const typeText = type && type !== "gym" ? `Member checked in · ${type}` : "Member checked in";
+        const match = {
+            type: "check-in",
+            createdAt: { $gte: new Date(now.getTime() - CHECKIN_REPEAT_WINDOW_MS) },
+            locationId: locationId ? new mongoose.Types.ObjectId(String(locationId)) : null,
+            ...(type ? { text: typeText } : {}),
+        };
+        const found = Member.findOne({ ...query, userlog: { $elemMatch: match } })
+            .select({ name: 1, systemId: 1, status: 1, "userlog.$": 1 });
+        const doc = typeof found?.lean === "function" ? await found.lean() : await found;
+        const entry = doc?.userlog?.[0];
+        if (!entry || entry.type !== "check-in") return null;
+        const at = new Date(entry.createdAt).getTime();
+        if (!(at >= now.getTime() - CHECKIN_REPEAT_WINDOW_MS)) return null;
+        if (String(entry.locationId || "") !== String(locationId || "")) return null;
+        const text = String(entry.text || "");
+        if (type && text !== typeText) return null;
+        const checkInType = text.includes(" · ") ? text.split(" · ").pop() : "gym";
+        return {
+            message: "Already checked in",
+            duplicate: true,
+            checkInType,
+            checkIn: entry,
+            status: doc.status,
+        };
+    } catch (_) {
+        return null;
+    }
+}
+
 const checkInMember = async (req, res) => {
     try {
         const { memberId } = req.params;
@@ -1375,6 +1416,17 @@ const checkInMember = async (req, res) => {
             }
         } catch (_) {
             // Fall through — slow path still enforces restriction / payment blocks.
+        }
+
+        // A card scanned twice, or a second click: the same member already checked in
+        // at this desk a moment ago. Answer with that entry instead of a second one.
+        if (requestedType !== "pt" && requestedType !== "session") {
+            const repeat = await findRecentCheckIn(query, {
+                now,
+                locationId: deskLoc.locationId || null,
+                type: isMembershipCheckInType(requestedType) ? requestedType : null,
+            });
+            if (repeat) return res.status(200).json(repeat);
         }
 
         if (requestedType === "pt") {

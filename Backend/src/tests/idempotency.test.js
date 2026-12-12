@@ -4,11 +4,9 @@
  *
  * Part 1 runs the real middleware against an in-memory IdempotencyRecord store.
  * Part 2 mounts the real members and retail routers (auth, plan and role gates
- * stubbed) and sends each money/session save twice: check-in (both routes),
- * retail sale and installment payment run their real controllers on mocked
- * models; the package sale controller (assignPackage) is replaced by a stub that
- * records a sale, so that test covers the route wiring and the guard, not
- * assignPackage itself.
+ * stubbed) and sends each money/session save twice through its real controller
+ * (package sale, check-in on both routes, retail sale, installment payment) on
+ * mocked models.
  */
 import { createRequire } from "node:module";
 import express from "express";
@@ -148,6 +146,21 @@ describe("idempotency middleware", () => {
         expect(ttlMs).toBeLessThanOrEqual(24 * 3600 * 1000);
     });
 
+    it("replays a large answer (a member with a long history) whole", async () => {
+        const history = Array.from({ length: 4000 }, (_, i) => ({ i, text: "x".repeat(200) }));
+        handler = (req, res) => {
+            writes.push(req.body);
+            res.status(200).json({ member: { userlog: history } });
+        };
+        const first = await send(server, "POST", "/api/things", { key: "key-large-0001", body: { a: 1 } });
+        await settle();
+        const second = await send(server, "POST", "/api/things", { key: "key-large-0001", body: { a: 1 } });
+        expect(JSON.stringify(first.body).length).toBeGreaterThan(800 * 1024);
+        expect(second.replay).toBe("true");
+        expect(second.body).toEqual(first.body);
+        expect(writes).toHaveLength(1);
+    });
+
     it("answers 409 to a resend while the first try is still running", async () => {
         let release;
         handler = async (req, res) => {
@@ -285,19 +298,6 @@ describe("dashboard saves sent twice with the same key", () => {
     const realScope = require("../middleware/locationScope");
     installStub("../middleware/locationScope", { ...realScope, locationScopeOptional: pass });
 
-    // assignPackage (≈600 lines) is replaced: each call that reaches it is one sale.
-    const packageSales = [];
-    const realMemberController = require("../controllers/memberController");
-    installStub("../controllers/memberController", {
-        ...realMemberController,
-        assignPackage: (req, res) => {
-            packageSales.push(req.body);
-            res.status(201).json({
-                message: "Package assigned",
-                subscription: { _id: `sub-${packageSales.length}`, name: req.body.name, pricePaid: req.body.pricePaid },
-            });
-        },
-    });
     delete require.cache[require.resolve("../routes/membersRoutes")];
     delete require.cache[require.resolve("../routes/retailRoutes")];
     const membersRoutes = require("../routes/membersRoutes");
@@ -312,6 +312,8 @@ describe("dashboard saves sent twice with the same key", () => {
     const Sale = require("../models/Sale");
     const StockMovement = require("../models/StockMovement");
     const AuditLog = require("../models/AuditLog");
+    const Package = require("../models/Package");
+    const PackageExceptionRequest = require("../models/PackageExceptionRequest");
 
     const DAY = 86400000;
     let server;
@@ -329,7 +331,6 @@ describe("dashboard saves sent twice with the same key", () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         store.length = 0;
-        packageSales.length = 0;
         installStoreMocks();
         vi.spyOn(Tenant, "findById").mockReturnValue({
             select: () => ({
@@ -361,20 +362,78 @@ describe("dashboard saves sent twice with the same key", () => {
         expect(guarded(retailRoutes, "post", "/sales")).toBe(true);
     });
 
-    it("package sale: one sale, same answer", async () => {
+    function packageSaleSetup() {
+        const packageId = oid();
+        const catalogPkg = {
+            _id: packageId,
+            name: "3 Month Gym",
+            activityType: "gym",
+            duration: "3 months",
+            accessType: "unlimited",
+            sessionLimit: 0,
+            price: 1500,
+            freezeLimitDays: 0,
+            invitationLimit: 0,
+            renewalDiscountPercent: 0,
+            promotions: [],
+            isActive: true,
+            hasException: false,
+        };
+        // A real Member document: the controller casts the subscription into it.
+        const memberDoc = runWithTenant({ tenantId: TENANT_A }, () => new Member({
+            tenantId: TENANT_A,
+            systemId: 100,
+            memberId: 7,
+            name: "New Member",
+            phones: ["01000000000"],
+            status: "guest",
+            isMember: false,
+            subscriptions: [],
+            userlog: [],
+        }));
+        const save = vi.spyOn(memberDoc, "save").mockResolvedValue(memberDoc);
+        vi.spyOn(Member, "findOne").mockReturnValue({ populate: vi.fn().mockResolvedValue(memberDoc) });
+        vi.spyOn(Location, "find").mockReturnValue({ select: vi.fn().mockReturnThis(), lean: vi.fn().mockResolvedValue([{ _id: oid() }]) });
+        vi.spyOn(PackageExceptionRequest, "findOne").mockResolvedValue(null);
+        vi.spyOn(Package, "findById").mockResolvedValue(catalogPkg);
+        const packageCreate = vi.spyOn(Package, "create");
+        let seq = 500;
+        vi.spyOn(Counter, "findOneAndUpdate").mockImplementation(() => {
+            const out = { seq: ++seq };
+            return { exec: async () => out, lean: () => ({ exec: async () => out }), then: (a, b) => Promise.resolve(out).then(a, b) };
+        });
+        vi.spyOn(AuditLog, "create").mockResolvedValue({});
         const body = {
-            packageId: String(oid()),
+            packageId: String(packageId),
             name: "3 Month Gym",
             duration: "3 months",
             pricePaid: 1500,
             price: 1500,
             paymentPlan: { mode: "full", method: "cash" },
         };
+        return { memberDoc, save, packageCreate, body };
+    }
+
+    it("package sale without a key: the repeat is booked as a second sale (why the key matters)", async () => {
+        const { memberDoc, body } = packageSaleSetup();
+        await send(server, "POST", "/api/members/S100/package", { body });
+        await send(server, "POST", "/api/members/S100/package", { body });
+        expect(memberDoc.subscriptions).toHaveLength(2);
+    });
+
+    it("package sale: one package added and one sale booked, same answer", async () => {
+        const { memberDoc, save, packageCreate, body } = packageSaleSetup();
         const { first, second } = await twice("POST", "/api/members/S100/package", body);
-        expect(first.status).toBe(201);
-        expect(second.status).toBe(201);
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        expect(second.status).toBe(200);
+        expect(second.replay).toBe("true");
         expect(second.body).toEqual(first.body);
-        expect(packageSales).toHaveLength(1);
+        // One sale: one subscription, saved once. Without the key the repeat would
+        // queue a second package after this one (resolveNextPackageStart).
+        expect(memberDoc.subscriptions).toHaveLength(1);
+        expect(memberDoc.subscriptions[0].pricePaid).toBe(1500);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(packageCreate).not.toHaveBeenCalled();
     });
 
     describe("check-in", () => {
@@ -391,20 +450,33 @@ describe("dashboard saves sent twice with the same key", () => {
             }],
         });
         let pushes;
+        let userlog;
+        // The repeat-window lookup: Member.findOne({ userlog: { $elemMatch } }).select({ "userlog.$": 1 }).
+        const recentMatch = (match) => userlog.find((e) => e.type === match.type
+            && e.createdAt >= match.createdAt.$gte
+            && String(e.locationId || "") === String(match.locationId || "")
+            && (!match.text || e.text === match.text));
 
         beforeEach(() => {
             pushes = 0;
+            userlog = [];
             // Scanner check-ins look up the branch check-in mode: one QR branch.
             vi.spyOn(Location, "find").mockReturnValue({
                 select: vi.fn().mockReturnThis(),
                 limit: vi.fn().mockReturnThis(),
                 lean: vi.fn().mockResolvedValue([{ _id: oid(), checkInMode: "QR", tenantId: TENANT_A }]),
             });
-            vi.spyOn(Member, "findOne").mockReturnValue({
-                select: () => ({ lean: vi.fn().mockResolvedValue({ ...member(), isBlocked: false }) }),
+            vi.spyOn(Member, "findOne").mockImplementation((filter) => {
+                if (filter?.userlog?.$elemMatch) {
+                    const entry = recentMatch(filter.userlog.$elemMatch);
+                    const doc = entry ? { name: "Gym Member", systemId: 100, status: "active", userlog: [entry] } : null;
+                    return { select: () => ({ lean: vi.fn().mockResolvedValue(doc) }) };
+                }
+                return { select: () => ({ lean: vi.fn().mockResolvedValue({ ...member(), isBlocked: false }) }) };
             });
-            vi.spyOn(Member, "findOneAndUpdate").mockImplementation(() => {
+            vi.spyOn(Member, "findOneAndUpdate").mockImplementation((_filter, update) => {
                 pushes += 1;
+                userlog.push(update.$push.userlog);
                 return { lean: vi.fn().mockResolvedValue(member()) };
             });
         });
@@ -425,10 +497,29 @@ describe("dashboard saves sent twice with the same key", () => {
             expect(pushes).toBe(1);
         });
 
-        it("without a key two check-ins are still two (behaviour unchanged)", async () => {
-            await send(server, "POST", "/api/members/S100/checkin", { body: { type: "gym" } });
-            await send(server, "POST", "/api/members/S100/checkin", { body: { type: "gym" } });
-            expect(pushes).toBe(2);
+        it("a second scan within 2 minutes (no key, or a new key) returns the first entry", async () => {
+            const first = await send(server, "POST", "/api/members/check-in", { body: { identifier: "S100", type: "gym" } });
+            const again = await send(server, "POST", "/api/members/check-in", { key: "key-newscan-01", body: { identifier: "S100", type: "gym" } });
+            expect(first.status).toBe(201);
+            expect(again.status).toBe(200);
+            expect(again.body).toMatchObject({ duplicate: true, message: "Already checked in", checkInType: "gym" });
+            expect(again.body.checkIn._id).toBe(first.body.checkIn._id);
+            expect(pushes).toBe(1);
+        });
+
+        it("checks in again once the 2 minutes are over", async () => {
+            userlog.push({ _id: oid(), type: "check-in", text: "Member checked in", createdAt: new Date(Date.now() - 3 * 60 * 1000), locationId: null });
+            const res = await send(server, "POST", "/api/members/S100/checkin", { body: { type: "gym" } });
+            expect(res.status).toBe(201);
+            expect(pushes).toBe(1);
+        });
+
+        it("a different activity, or another branch, is not a repeat", async () => {
+            userlog.push({ _id: oid(), type: "check-in", text: "Member checked in · crossfit", createdAt: new Date(), locationId: null });
+            userlog.push({ _id: oid(), type: "check-in", text: "Member checked in", createdAt: new Date(), locationId: oid() });
+            const res = await send(server, "POST", "/api/members/S100/checkin", { body: { type: "gym" } });
+            expect(res.status).toBe(201);
+            expect(pushes).toBe(1);
         });
     });
 

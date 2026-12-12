@@ -76,6 +76,7 @@ const AR = {
   'Select which branch this check-in is for': 'اختر الفرع الذي يخصه تسجيل الحضور هذا',
   'Select which branch this sale is for': 'اختر الفرع الذي تخصه عملية البيع هذه',
   'Check-in recorded': 'تم تسجيل الحضور',
+  'Already checked in a moment ago. No second visit was recorded.': 'تم تسجيل حضوره قبل لحظات. لم تُسجَّل زيارة ثانية.',
   'Check-in failed.': 'فشل تسجيل الحضور.',
   'Member not found.': 'لم يتم العثور على العضو.',
   'Checking in at': 'تسجيل الحضور في',

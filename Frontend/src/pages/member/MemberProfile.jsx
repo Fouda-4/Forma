@@ -169,7 +169,7 @@ export default function MemberProfile() {
         idempotencyKey: checkInKey.key(`member:${memberLookupId(id)}`),
       });
       checkInKey.settle();
-      toast.success(res.data.message);
+      toast.success(res.data.duplicate ? t('Already checked in a moment ago. No second visit was recorded.') : res.data.message);
       fetchProfile();
     }
     catch (e) {
