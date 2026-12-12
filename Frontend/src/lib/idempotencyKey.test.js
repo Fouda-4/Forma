@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSubmitKey, idempotencyConfig, isNoAnswerError, newIdempotencyKey } from "./idempotencyKey";
+import { createSubmitKey, idempotencyConfig, isNoAnswerError, mayHaveSaved, newIdempotencyKey } from "./idempotencyKey";
 
 const timeout = Object.assign(new Error("timeout of 15000ms exceeded"), { code: "ECONNABORTED" });
 const answered = Object.assign(new Error("Request failed"), { response: { status: 400 } });
@@ -21,6 +21,26 @@ describe("dashboard idempotency key", () => {
     expect(second).not.toBe(first);
     submit.settle();
     expect(submit.key()).not.toBe(second);
+  });
+
+  it("keeps the key while the first try is still running or the gateway failed", () => {
+    const inProgress = { response: { status: 409, data: { code: "IDEMPOTENCY_IN_PROGRESS" } } };
+    const typeQuestion = { response: { status: 409, data: { code: "CHECKIN_TYPE_REQUIRED" } } };
+    expect(mayHaveSaved(inProgress)).toBe(true);
+    expect(mayHaveSaved({ response: { status: 504 } })).toBe(true);
+    expect(mayHaveSaved({ response: { status: 502 } })).toBe(true);
+    expect(mayHaveSaved(typeQuestion)).toBe(false);
+    expect(mayHaveSaved({ response: { status: 500 } })).toBe(false);
+
+    const submit = createSubmitKey();
+    const first = submit.key();
+    submit.settle(timeout);
+    submit.settle(inProgress);
+    expect(submit.key()).toBe(first);
+    submit.settle({ response: { status: 503 } });
+    expect(submit.key()).toBe(first);
+    submit.settle(typeQuestion);
+    expect(submit.key()).not.toBe(first);
   });
 
   it("starts a new key for another target", () => {

@@ -165,6 +165,37 @@ describe("idempotency middleware", () => {
         expect(writes).toHaveLength(1);
     });
 
+    it("keeps the claim when the dashboard gives up (timeout) while the save still finishes", async () => {
+        let release;
+        handler = async (req, res) => {
+            writes.push(req.body);
+            await new Promise((resolve) => { release = resolve; });
+            res.status(201).json({ id: "sale-1" });
+        };
+        const { port } = server.address();
+        const abort = new AbortController();
+        const first = fetch(`http://127.0.0.1:${port}/api/things`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "Idempotency-Key": "key-abort-001", "x-test-tenant": TENANT_A, "x-test-user": USER_1 },
+            body: JSON.stringify({ a: 1 }),
+            signal: abort.signal,
+        }).catch(() => "aborted");
+        await vi.waitFor(() => expect(writes).toHaveLength(1));
+        abort.abort();
+        expect(await first).toBe("aborted");
+        await settle();
+        // Resent while the first is still working: told to wait, nothing recorded.
+        const during = await send(server, "POST", "/api/things", { key: "key-abort-001", body: { a: 1 } });
+        expect(during.status).toBe(409);
+        release();
+        await settle();
+        const after = await send(server, "POST", "/api/things", { key: "key-abort-001", body: { a: 1 } });
+        expect(after.status).toBe(201);
+        expect(after.replay).toBe("true");
+        expect(after.body).toEqual({ id: "sale-1" });
+        expect(writes).toHaveLength(1);
+    });
+
     it("frees the key after a non-2xx answer so a corrected resend runs", async () => {
         handler = (req, res) => {
             writes.push(req.body);

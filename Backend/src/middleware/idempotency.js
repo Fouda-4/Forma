@@ -23,8 +23,9 @@ const logger = require("../utils/logger");
 
 const HEADER = "Idempotency-Key";
 const RECORD_TTL_MS = 24 * 60 * 60 * 1000;
-// A claim older than this belongs to a request that died; a repeat may take it over.
-const LEASE_MS = 60 * 1000;
+// A claim older than this belongs to a request that died (process crash); a
+// repeat may take it over. Long enough that no live save is ever taken over.
+const LEASE_MS = 5 * 60 * 1000;
 // Larger answers are not kept whole; a repeat gets a short "already recorded" answer.
 const MAX_STORED_BYTES = 512 * 1024;
 const KEY_RE = /^[A-Za-z0-9_-]{8,80}$/;
@@ -166,12 +167,11 @@ function idempotent() {
         };
 
         let settled = false;
-        const settle = (finished) => {
+        const settle = () => {
             if (settled) return;
             settled = true;
-            const ok = finished && res.statusCode >= 200 && res.statusCode < 300;
-            // 'finish' / 'close' fire outside the request's tenant context: restore it.
-            const store = () => runWithTenant({ tenantId }, () => (ok
+            const ok = res.statusCode >= 200 && res.statusCode < 300;
+            const write = () => (ok
                 ? IdempotencyRecord.updateOne(
                     { _id: record._id },
                     {
@@ -185,16 +185,23 @@ function idempotent() {
                 )
                 // Errors, validation answers and questions back (e.g. pick a check-in type)
                 // are not the final answer for this key: free it.
-                : IdempotencyRecord.deleteOne({ _id: record._id })));
-            new Promise((resolve) => resolve(store())).catch((err) => {
+                : IdempotencyRecord.deleteOne({ _id: record._id }));
+            new Promise((resolve) => resolve(runWithTenant({ tenantId }, write))).catch((err) => {
                 logger.warn("idempotency", "could not save the idempotency result", {
                     error: err.message,
                     scope: filter.scope,
                 });
             });
         };
-        res.on("finish", () => settle(true));
-        res.on("close", () => settle(res.writableFinished));
+        // Settle when the controller answers, not on socket events: a dashboard that
+        // timed out closes the connection while the save keeps running, and that
+        // claim must stay until the save's own answer is stored. A request that
+        // never answers (crash) keeps its claim until the lease runs out.
+        const originalEnd = res.end;
+        res.end = function endWithIdempotency(...args) {
+            settle();
+            return originalEnd.apply(this, args);
+        };
 
         return next();
     };
