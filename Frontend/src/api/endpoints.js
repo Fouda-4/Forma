@@ -1,4 +1,5 @@
 import api, { apiBaseURL } from './axios';
+import { idempotencyConfig } from '../lib/idempotencyKey';
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 export const login = (username, password, extras = {}) => {
@@ -169,8 +170,12 @@ export const suspendMember     = (id, data) =>
   api.patch(`/members/${id}/suspend`, data);
 export const unblockMember     = (id) =>
   api.patch(`/members/${id}/unblock`);
-export const checkInMember     = (id, data = {}) => api.post(`/members/${id}/checkin`, data);
-export const checkInByBarcode  = (identifier, data = {}) => api.post('/members/check-in', { identifier, ...data });
+// Saves that record money or sessions take { idempotencyKey } (lib/idempotencyKey.js):
+// a resend after a timeout with the same key is not recorded twice.
+export const checkInMember     = (id, data = {}, { idempotencyKey } = {}) =>
+  api.post(`/members/${id}/checkin`, data, idempotencyConfig(idempotencyKey));
+export const checkInByBarcode  = (identifier, data = {}, { idempotencyKey } = {}) =>
+  api.post('/members/check-in', { identifier, ...data }, idempotencyConfig(idempotencyKey));
 export const getTodayCheckIns  = (params = {}) => api.get('/members/today-checkins', { params });
 export const uploadMemberPhoto = (id, formData) =>
   api.patch(`/members/${id}/photo`, formData, {
@@ -306,21 +311,21 @@ export const sendWhatsAppImage = (formData) => api.post('/whatsapp/messages/imag
   timeout: 115000,
 });
 
-export const assignPackage       = (id, data) =>
-  api.post(`/members/${id}/package`, data);
+export const assignPackage       = (id, data, { idempotencyKey } = {}) =>
+  api.post(`/members/${id}/package`, data, idempotencyConfig(idempotencyKey));
 export const updateMemberSubscription = (memberId, subscriptionId, data) =>
   api.patch(`/members/${memberId}/subscriptions/${subscriptionId}`, data);
 export const reviewMemberSubscription = (memberId, subscriptionId, data) =>
   api.post(`/members/${memberId}/subscriptions/${subscriptionId}/review`, data);
 export const extendMemberDeposit = (memberId, subscriptionId, data) =>
   api.post(`/members/${memberId}/subscriptions/${subscriptionId}/deposit/extend`, data);
-export const settleMemberDeposit = (memberId, subscriptionId, data) =>
-  api.post(`/members/${memberId}/subscriptions/${subscriptionId}/deposit/settle`, data);
+export const settleMemberDeposit = (memberId, subscriptionId, data, { idempotencyKey } = {}) =>
+  api.post(`/members/${memberId}/subscriptions/${subscriptionId}/deposit/settle`, data, idempotencyConfig(idempotencyKey));
 export const terminateMemberDeposit = (memberId, subscriptionId, data) =>
   api.post(`/members/${memberId}/subscriptions/${subscriptionId}/deposit/terminate`, data);
 /** Unified payment-plan endpoints (deposit + installments). */
-export const payMemberPaymentPlan = (memberId, subscriptionId, data) =>
-  api.post(`/members/${memberId}/subscriptions/${subscriptionId}/payment-plan/pay`, data);
+export const payMemberPaymentPlan = (memberId, subscriptionId, data, { idempotencyKey } = {}) =>
+  api.post(`/members/${memberId}/subscriptions/${subscriptionId}/payment-plan/pay`, data, idempotencyConfig(idempotencyKey));
 export const extendMemberPaymentPlan = (memberId, subscriptionId, data) =>
   api.post(`/members/${memberId}/subscriptions/${subscriptionId}/payment-plan/extend`, data);
 export const adjustMemberInstallment = (memberId, subscriptionId, data) =>
@@ -496,7 +501,8 @@ export const updateRetailProduct = (id, data) => api.patch(`/retail/products/${i
 export const deleteRetailProduct = (id) => api.delete(`/retail/products/${id}`);
 export const changeRetailStock = (id, data) => api.post(`/retail/products/${id}/stock`, data);
 export const getRetailStockMovements = (id) => api.get(`/retail/products/${id}/movements`);
-export const createRetailSale = (data) => api.post('/retail/sales', data);
+export const createRetailSale = (data, { idempotencyKey } = {}) =>
+  api.post('/retail/sales', data, idempotencyConfig(idempotencyKey));
 export const getRetailSales = (params = {}) => api.get('/retail/sales', { params });
 export const refundRetailSale = (id, data = {}) => api.post(`/retail/sales/${id}/refund`, data);
 export const getRetailSummary = (params = {}) => api.get('/retail/reports/summary', { params });

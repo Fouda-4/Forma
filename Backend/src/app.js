@@ -116,6 +116,9 @@ app.use(cors({
         "Accept",
         "Origin",
         "X-Requested-With",
+        // Dashboard saves: a resend after a timeout carries the same key (middleware/idempotency.js)
+        "Idempotency-Key",
+        "idempotency-key",
         // Forma member app (mobile and its web build): selects bearer-token auth
         "X-Forma-Client",
         "x-forma-client",
@@ -125,6 +128,7 @@ app.use(cors({
     ],
     exposedHeaders: [
         "X-Request-Id",
+        "Idempotent-Replay",
         "X-Export-Rows",
         "X-Export-Total",
         "X-Export-Part",

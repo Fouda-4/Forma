@@ -9,6 +9,7 @@ import DateRangePicker from '../components/DateRangePicker';
 import { formatSystemId } from '../lib/systemId';
 import { packageDurationLabel } from '../lib/packageDuration';
 import { checkInByBarcode, checkInMember, getMemberProfile, getTodayCheckIns, searchMembersQuick, getAppInboxSummary, cardCheckIn } from '../api/endpoints';
+import useSubmitKey from '../hooks/useSubmitKey';
 import CardTapsPanel from '../components/CardTapsPanel';
 import CheckInModeSwitch from '../components/CheckInModeSwitch';
 import { canEditCheckInMode } from '../lib/checkInMode';
@@ -461,7 +462,13 @@ export default function CheckIn() {
   };
 
   const overrideScanRef = useRef(null);
+  // One key per check-in try: a resend after a timeout (same member) does not burn a second session.
+  const checkInKey = useSubmitKey();
+  const scanInFlightRef = useRef(null);
   const submitScan = useCallback(async (identifier, type, extra = {}) => {
+    // The same card scanned again while its check-in is still on the way: ignore the repeat.
+    if (scanInFlightRef.current === identifier) return;
+    scanInFlightRef.current = identifier;
     setSearching(true);
     setMember(null);
     setResult(null);
@@ -476,7 +483,8 @@ export default function CheckIn() {
       const body = type
         ? { ...checkInPayload(), type, ...extra }
         : { ...checkInPayload(), ...extra };
-      const r = await checkInByBarcode(identifier, body);
+      const r = await checkInByBarcode(identifier, body, { idempotencyKey: checkInKey.key(`scan:${identifier}`) });
+      checkInKey.settle();
       const okMsg = r.data.message || t('Check-in recorded');
       setResult({ ok: true, msg: okMsg });
       toast.success(okMsg);
@@ -502,6 +510,7 @@ export default function CheckIn() {
         time: new Date(),
       });
     } catch (err) {
+      checkInKey.settle(err);
       if (isCheckInTypeRequired(err)) {
         // Nothing was recorded yet. Ask the member what they are attending, then send the answer.
         setTypePrompt({ source: 'scan', identifier, data: err.response.data });
@@ -532,6 +541,7 @@ export default function CheckIn() {
       });
     }
     finally {
+      scanInFlightRef.current = null;
       setSearching(false);
       queryRef.current = '';
       burstRef.current = { count: 0, start: 0, last: 0 };
@@ -540,7 +550,7 @@ export default function CheckIn() {
         inputRef.current?.focus();
       }
     }
-  }, [activeTab, refreshBoard, needsDeskPicker, checkInPayload, t]);
+  }, [activeTab, refreshBoard, needsDeskPicker, checkInPayload, t, checkInKey]);
   useEffect(() => { overrideScanRef.current = submitScan; }, [submitScan]);
 
   const recordScan = useCallback(async (raw, sourceRaw, mode = 'auto') => {
@@ -687,7 +697,7 @@ export default function CheckIn() {
 
   // `type` is an activity (gym, crossfit, …), 'pt', or 'session' once chosen. Otherwise the server decides or asks.
   const handleCheckIn = async (type, extra = {}) => {
-    if (!member || !canCheckIn) return;
+    if (checking || !member || !canCheckIn) return;
     if (needsDeskPicker && !checkInPayload().locationId) {
       toast.error(t('Select which branch this check-in is for'));
       return;
@@ -698,12 +708,16 @@ export default function CheckIn() {
       const body = chosen
         ? { ...checkInPayload(), type: chosen, ...extra }
         : { ...checkInPayload(), ...extra };
-      const r = await checkInMember(memberLookupId(member), body);
+      const r = await checkInMember(memberLookupId(member), body, {
+        idempotencyKey: checkInKey.key(`member:${memberLookupId(member)}`),
+      });
+      checkInKey.settle();
       setResult({ ok: true, msg: r.data.message });
       const u = await getMemberProfile(memberLookupId(member));
       setMember(u.data.member);
       refreshBoard({ notify: false, memberId: member.systemId });
     } catch (err) {
+      checkInKey.settle(err);
       if (isCheckInTypeRequired(err)) {
         setTypePrompt({ source: 'manual', data: err.response.data });
         return;

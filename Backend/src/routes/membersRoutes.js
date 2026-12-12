@@ -12,6 +12,7 @@ const { cacheResponse } = require("../middleware/apiCache");
 const { liveStream } = require("../utils/liveEvents");
 const { autoInvalidate } = require("../utils/cacheInvalidator");
 const { locationScopeOptional } = require("../middleware/locationScope");
+const { idempotent } = require("../middleware/idempotency");
 const { getContractSignature, signContract } = require("../controllers/contractSignatureController");
 const { getPortalAccessStatus, issuePortalAccess, revokePortalAccess } = require("../controllers/memberPortalController");
 const {
@@ -101,7 +102,7 @@ router.post("/bulk-transfer-coach", protect, allowRoles("coach_transfer", "Head 
 
 // Body-based check-in for barcode scanners: POST /members/check-in { identifier: "FF000105" }
 // Front desk only. Body `type` is "gym" or "pt"; coaches check in PT sessions through POST /members/PTcheckin.
-router.post("/check-in", allowAnyFeature(["check_in"], "Receptionist", "Owner", "Sales Manager", "Sales"), requireFeature("checkin"), autoInvalidate(["checkins", "members", "schedule", "users"]), (req, res, next) => {
+router.post("/check-in", allowAnyFeature(["check_in"], "Receptionist", "Owner", "Sales Manager", "Sales"), requireFeature("checkin"), idempotent(), autoInvalidate(["checkins", "members", "schedule", "users"]), (req, res, next) => {
     req.params.memberId = req.body.identifier;
     // Scanner check-ins read the member's QR / barcode: refused at access-card branches.
     req.checkInSource = "qr";
@@ -166,7 +167,7 @@ router.post("/:memberId/notes", allowRoles("comments", "Owner", "Receptionist", 
 router.post("/:memberId/invitations", allowRoles("members", "Receptionist", "Owner", "Sales", "Sales Manager"), uploadLimiter, uploadSingle("idFile"), validate(invitationSchema), autoInvalidate(["members"]), addInvitation);
 router.put("/:memberId/sales-rep", protect, allowRoles("transfer", "Sales Manager", "Owner", "Head Coach", "General Manager"), autoInvalidate(["members", "revenue"]), switchSalesRep);
 router.post("/:memberId/alerts", protect, allowRoles("members", "Receptionist", "Sales", "Sales Manager", "Owner", "General Manager"), validate(addAlertSchema), autoInvalidate(["members"]), addAlert);
-router.post("/:memberId/checkin", allowAnyFeature(["check_in"], "Receptionist", "Owner", "Sales Manager", "Sales"), requireFeature("checkin"), autoInvalidate(["checkins", "members", "schedule", "users"]), checkInMember);
+router.post("/:memberId/checkin", allowAnyFeature(["check_in"], "Receptionist", "Owner", "Sales Manager", "Sales"), requireFeature("checkin"), idempotent(), autoInvalidate(["checkins", "members", "schedule", "users"]), checkInMember);
 router.patch("/:memberId/alerts/:alertId/deactivate", protect, allowRoles("members", "Receptionist", "Sales", "Sales Manager", "Owner"), autoInvalidate(["members"]), deactivateAlert);
 router.patch("/:memberId/assign-sales", allowRoles("members", "Receptionist", "Owner", "General Manager", "Sales Manager", "Sales"), autoInvalidate(["members", "revenue"]), assignSalesman);
 router.patch("/:memberId/freeze", allowRoles("members", "Receptionist", "Owner", "Sales", "Sales Manager"), validate(freezeMemberSchema), autoInvalidate(["members"]), freezeMember);
@@ -177,7 +178,7 @@ router.patch("/:memberId/unblock", protect, allowRoles("management", "Owner", "S
 router.get("/:memberId/portal-access", allowRoles("members", "Receptionist", "Owner", "General Manager", "Sales", "Sales Manager"), getPortalAccessStatus);
 router.post("/:memberId/portal-access", allowRoles("members", "Receptionist", "Owner", "General Manager", "Sales", "Sales Manager"), issuePortalAccess);
 router.delete("/:memberId/portal-access", allowRoles("management", "Owner", "General Manager", "Sales Manager"), revokePortalAccess);
-router.post("/:memberId/package", protect, allowAnyFeature(["package_approvals", "bypass_package_approval"], "Accountant", "Owner", "General Manager"), requireFeature("packages"), validate(assignPackageSchema), autoInvalidate(["members", "revenue", "contracts"]), assignPackage);
+router.post("/:memberId/package", protect, allowAnyFeature(["package_approvals", "bypass_package_approval"], "Accountant", "Owner", "General Manager"), requireFeature("packages"), validate(assignPackageSchema), idempotent(), autoInvalidate(["members", "revenue", "contracts"]), assignPackage);
 router.patch(
     "/:memberId/subscriptions/:subscriptionId",
     protect,
@@ -225,6 +226,7 @@ router.post(
     paymentPlanAccess,
     requireFeature("packages"),
     validate(recordPaymentPlanPaymentSchema),
+    idempotent(),
     autoInvalidate(["members", "revenue", "contracts"]),
     settleMemberDeposit
 );
@@ -251,6 +253,7 @@ router.post(
     paymentPlanAccess,
     requireFeature("packages"),
     validate(recordPaymentPlanPaymentSchema),
+    idempotent(),
     autoInvalidate(["members", "revenue", "contracts"]),
     settleMemberDeposit
 );

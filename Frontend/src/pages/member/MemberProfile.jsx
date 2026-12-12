@@ -35,6 +35,7 @@ import DashboardTab   from './tabs/DashboardTab';
 import PlansTab       from './tabs/PlansTab';
 import ProgressTab    from './tabs/ProgressTab';
 import { memberLookupId } from '../../lib/memberLookupId';
+import useSubmitKey from '../../hooks/useSubmitKey';
 import {
   AlertTriangle,
   Ban,
@@ -95,6 +96,8 @@ export default function MemberProfile() {
   const [loading, setLoading]   = useState(true);
   const [activeTab, setTab]     = useState(() => searchParams.get('tab') || 'dashboard');
   const [checkingIn, setChecking] = useState(false);
+  // One key per check-in try: a resend after a timeout does not burn a second session.
+  const checkInKey = useSubmitKey();
   const [typePrompt, setTypePrompt] = useState(null); // 409 payload when multiple check-in choices need a pick
 
   const [alertPopup, setAlertPopup] = useState(null); // array of alert texts or null
@@ -136,6 +139,7 @@ export default function MemberProfile() {
 
   // `type` is an activity (gym, crossfit, …) or 'pt' once the member has said what they are attending.
   const handleCheckIn = async (type) => {
+    if (checkingIn) return;
     if (!canCheckIn) {
       const restriction = checkInRestrictionMessage(member, t);
       const reason = restriction || (isGuest
@@ -161,11 +165,15 @@ export default function MemberProfile() {
         if (desk) payload.locationId = String(desk);
       }
       if (typeof type === 'string') payload.type = type;
-      const res = await checkInMember(memberLookupId(id), payload);
+      const res = await checkInMember(memberLookupId(id), payload, {
+        idempotencyKey: checkInKey.key(`member:${memberLookupId(id)}`),
+      });
+      checkInKey.settle();
       toast.success(res.data.message);
       fetchProfile();
     }
     catch (e) {
+      checkInKey.settle(e);
       if (isCheckInTypeRequired(e)) {
         setTypePrompt(e.response.data);
         return;

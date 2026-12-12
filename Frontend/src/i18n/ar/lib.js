@@ -222,6 +222,10 @@ const AR = {
   'Request Cancelled': 'تم إلغاء الطلب',
   'The operation was cancelled.': 'تم إلغاء العملية.',
   'The server returned an unexpected response. Please try again shortly.': 'أرجع الخادم استجابة غير متوقعة. يرجى المحاولة مرة أخرى بعد قليل.',
+  'Still Saving': 'جارٍ الحفظ',
+  'This save is still being processed. Please wait a moment and check before trying again.': 'ما زال هذا الحفظ قيد المعالجة. يرجى الانتظار قليلًا والتحقق قبل المحاولة مرة أخرى.',
+  'Form Changed': 'تغيّر النموذج',
+  'This retry does not match the original save. Please reopen the form and try again.': 'هذه المحاولة لا تطابق الحفظ الأصلي. يرجى فتح النموذج من جديد والمحاولة مرة أخرى.',
 };
 
 export default AR;

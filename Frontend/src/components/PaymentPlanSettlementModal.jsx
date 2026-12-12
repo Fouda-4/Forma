@@ -12,6 +12,7 @@ import {
   terminateMemberPaymentPlan,
 } from '../api/endpoints';
 import { PAYMENT_METHODS, paymentMethodLabel } from '../lib/paymentMethods';
+import useSubmitKey from '../hooks/useSubmitKey';
 
 /** API payment-plan / installment status → display label key. */
 const PLAN_STATUS_LABEL = {
@@ -85,8 +86,12 @@ export default function PaymentPlanSettlementModal({
       || (plan.deposit?.settleBy && new Date(plan.deposit.settleBy) <= new Date())
     );
 
+  // One key per payment: a resend after a timeout is not recorded twice.
+  const payKey = useSubmitKey();
+
   useEffect(() => {
     if (!open) return;
+    payKey.reset();
     setTab('pay');
     setAmount(String(isInstallments ? (currentOwed || '') : (remaining || '')));
     setMethod('cash');
@@ -97,13 +102,14 @@ export default function PaymentPlanSettlementModal({
     setAgreedAmount(current ? String(current.agreedAmount ?? '') : '');
     setAdjustReason('');
     setTerminateReason('');
-  }, [open, remaining, currentOwed, isInstallments, current]);
+  }, [open, remaining, currentOwed, isInstallments, current, payKey]);
 
   if (!plan || !['deposit', 'installments'].includes(mode)) return null;
 
   const subId = subscription._id || subscription.subscriptionId;
 
   const handlePay = async () => {
+    if (loading) return;
     const cash = Number(amount);
     if (!(cash > 0) && !waiveRemainder) {
       toast.error(t('Enter a payment amount greater than zero, or waive the remainder.'));
@@ -122,7 +128,8 @@ export default function PaymentPlanSettlementModal({
         note: note.trim() || undefined,
         installmentIndex: current?.index,
         paidAt: paidAt || undefined,
-      });
+      }, { idempotencyKey: payKey.key() });
+      payKey.settle();
       toast.success(isInstallments
         ? t('Payment recorded.')
         : (cash >= remaining || waiveRemainder
@@ -131,6 +138,7 @@ export default function PaymentPlanSettlementModal({
       onSuccess?.();
       onClose?.();
     } catch (e) {
+      payKey.settle(e);
       toast.error(e.response?.data?.message ?? t('Failed.'));
     } finally {
       setLoading(false);

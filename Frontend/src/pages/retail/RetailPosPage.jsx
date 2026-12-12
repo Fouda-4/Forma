@@ -5,6 +5,7 @@ import { Btn, EmptyState, Input, Modal, Spinner } from '../../components/ui';
 import usePageTitle from '../../hooks/usePageTitle';
 import useDebounce from '../../hooks/useDebounce';
 import { createRetailSale, getRetailCatalog, searchMembersQuick } from '../../api/endpoints';
+import useSubmitKey from '../../hooks/useSubmitKey';
 import { useI18n } from '../../i18n/useI18n';
 import { useFormat } from '../../i18n/useFormat';
 import { tr } from '../../i18n/translate';
@@ -162,6 +163,8 @@ export default function RetailPosPage() {
     setPayment('cash');
   }
 
+  const saleKey = useSubmitKey();
+
   async function checkout() {
     if (!lines.length || submitting) return;
     setSubmitting(true);
@@ -172,11 +175,14 @@ export default function RetailPosPage() {
         paymentMethod: payment,
         memberId: member?._id || null,
         locationId: branchId,
-      });
+      }, { idempotencyKey: saleKey.key() });
+      saleKey.settle();
       setReceipt(data.sale);
       clearCart();
       await loadCatalog();
     } catch (err) {
+      // No answer (timeout): the next Checkout resends this key, so the sale is not taken twice.
+      saleKey.settle(err);
       toast.error(errorMessage(err, t('Could not complete the sale')));
       await loadCatalog();
     } finally {

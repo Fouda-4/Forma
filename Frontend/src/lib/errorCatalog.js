@@ -480,6 +480,21 @@ export const ERROR_MESSAGES = {
     presentation: "toast",
     primaryAction: { label: tr("Try Again"), action: "retry" },
   },
+  // A resend of a save that timed out (Idempotency-Key): the first try is still running.
+  IDEMPOTENCY_IN_PROGRESS: {
+    title: tr("Still Saving"),
+    message: tr("This save is still being processed. Please wait a moment and check before trying again."),
+    severity: "warning",
+    presentation: "toast",
+    preferCatalog: true,
+  },
+  IDEMPOTENCY_KEY_REUSED: {
+    title: tr("Form Changed"),
+    message: tr("This retry does not match the original save. Please reopen the form and try again."),
+    severity: "warning",
+    presentation: "toast",
+    preferCatalog: true,
+  },
   UPSTREAM_UNAVAILABLE: {
     title: tr("External Service Unavailable"),
     message: tr("A third-party service ({serviceName}) is temporarily unavailable. Please try again shortly."),

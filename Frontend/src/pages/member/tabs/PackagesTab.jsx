@@ -29,6 +29,7 @@ import { hasAccess } from '../../../lib/access';
 import { useMemberDates } from '../useMemberDates';
 import { rich } from '../richText';
 import { memberLookupId } from '../../../lib/memberLookupId';
+import useSubmitKey from '../../../hooks/useSubmitKey';
 import {
   MAX_DURATION_MONTHS,
   durationToMonths,
@@ -2068,6 +2069,9 @@ function AddPackageModal({ open, onClose, member, pending, canReview = false, ca
   }, [saleBranch.chosen]);
   const [packages, setPackages] = useState([]);
   const [loading, setLoading] = useState(false);
+  // One key per sale: a resend after a timeout does not sell the package twice.
+  const saleKey = useSubmitKey();
+  useEffect(() => { if (open) saleKey.reset(); }, [open, saleKey]);
   const [makeException, setMakeException] = useState(false);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [showCreatePackage, setShowCreatePackage] = useState(false);
@@ -2376,6 +2380,7 @@ function AddPackageModal({ open, onClose, member, pending, canReview = false, ca
   };
 
   const handleAccountantSubmit = async () => {
+    if (loading) return;
     if (!form.basePackageId) { toast.error(t('Select a package.')); return; }
     if (!form.name?.trim()) { toast.error(t('Package name is required.')); return; }
     if (!isValidPackageDuration(form.duration)) { toast.error(t('Enter a valid duration in months')); return; }
@@ -2478,10 +2483,12 @@ function AddPackageModal({ open, onClose, member, pending, canReview = false, ca
               sharePartners: buildSharePartnersPayload(form),
             }
           : {}),
-      });
+      }, { idempotencyKey: saleKey.key() });
+      saleKey.settle();
       toast.success(upgrade ? t('Package upgraded.') : t('Package assigned.'));
       onSuccess();
     } catch (e) {
+      saleKey.settle(e);
       if (showMemberIdError(e)) return;
       toast.error(e.response?.data?.message ?? t('Failed.'));
     } finally {

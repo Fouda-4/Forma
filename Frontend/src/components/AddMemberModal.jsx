@@ -20,6 +20,7 @@ import { tr } from '../i18n/translate';
 import { PAYMENT_METHODS } from '../lib/paymentMethods';
 import { parseManualId } from '../lib/manualId';
 import { memberLookupId } from '../lib/memberLookupId';
+import useSubmitKey from '../hooks/useSubmitKey';
 
 // Values are sent to the API as-is; labels are translated at render time.
 const SOURCES = [
@@ -63,6 +64,8 @@ export default function AddMemberModal({ open, onClose, onSuccess, defaultSalesR
   const [form, setForm] = useState(init);
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
+  // One key per package sale: a resend after a timeout does not sell it twice.
+  const saleKey = useSubmitKey();
   const [sales, setSales] = useState([]);
   const [coaches, setCoaches] = useState([]);
   const [step, setStep] = useState('details'); // details | package
@@ -113,6 +116,7 @@ export default function AddMemberModal({ open, onClose, onSuccess, defaultSalesR
     setStep('details');
     setMemberRef(null);
     setPkgForm(EMPTY_PKG);
+    saleKey.reset();
   }, [open, selectedLocationId, locations]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load sales users and coaches when modal opens
@@ -254,7 +258,7 @@ export default function AddMemberModal({ open, onClose, onSuccess, defaultSalesR
   };
 
   const handleAssignPackage = async () => {
-    if (!memberRef?.systemId) return;
+    if (loading || !memberRef?.systemId) return;
     if (!pkgForm.packageId) {
       toast.error(t('Select a package.'));
       return;
@@ -326,7 +330,8 @@ export default function AddMemberModal({ open, onClose, onSuccess, defaultSalesR
       };
 
       if (canAssignDirectly) {
-        await assignPackage(memberLookupId(memberRef), payload);
+        await assignPackage(memberLookupId(memberRef), payload, { idempotencyKey: saleKey.key() });
+        saleKey.settle();
         toast.success(t('Package assigned.'));
       } else {
         await createPackageException({
@@ -355,6 +360,7 @@ export default function AddMemberModal({ open, onClose, onSuccess, defaultSalesR
       finishSuccess(memberRef.systemId);
       onClose?.();
     } catch (e) {
+      saleKey.settle(e);
       const pkgCode = e.normalized?.code || e.response?.data?.code;
       if (pkgCode === 'MEMBER_ID_TAKEN' || pkgCode === 'MEMBER_ID_ALREADY_SET') {
         setPkgErrors({ manualMemberId: e.response?.data?.message || t('Member ID is already in use') });

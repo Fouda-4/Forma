@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { protect } = require("../middleware/authMiddleware");
+const { idempotent } = require("../middleware/idempotency");
 const { enforceSubscriptionStatus } = require("../middleware/tenantStatus");
 const { requireFeature } = require("../middleware/featureGating");
 const { allowRoles, allowAnyFeature } = require("../middleware/accessMiddleware");
@@ -62,7 +63,7 @@ router.get("/products/:id/movements", allowRoles("retail_manage", "Owner", "Gene
 router.get("/products/:id/usage", allowRoles("retail_manage", "Owner", "General Manager"), catalog.getProductUsage);
 
 // Sales
-router.post("/sales", allowRoles("retail_pos", "Receptionist", "Owner", "General Manager", "Retail"), validate(createSaleSchema), sales.createSale);
+router.post("/sales", allowRoles("retail_pos", "Receptionist", "Owner", "General Manager", "Retail"), validate(createSaleSchema), idempotent(), sales.createSale);
 router.get("/sales", anyRetail(), sales.listSales);
 router.get("/sales/:id", anyRetail(), sales.getSale);
 router.post("/sales/:id/refund", allowRoles("retail_manage", "Owner", "General Manager"), validate(refundSaleSchema), sales.refundSale);
