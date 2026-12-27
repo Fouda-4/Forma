@@ -509,6 +509,17 @@ const FEATURES = [
         pages: ["Member app My training", "Member app PT preview", "PT in the app"],
     },
     {
+        key: "app_pictures",
+        name: "Member App: Share Pictures",
+        category: "members",
+        kind: "feature",
+        moduleGroup: "member_app",
+        description: "Members post pictures of their visits, classes, records and progress, with the gym's name and logo",
+        isCore: false,
+        backfill: null,
+        pages: ["Member app My pictures", "PT in the app"],
+    },
+    {
         key: "app_pay_at_gym",
         name: "Member App: Pay at Gym",
         category: "members",

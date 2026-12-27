@@ -51,6 +51,8 @@ const {
     isMobileClient,
     tenantAllowsMobileApp,
 } = require("../utils/mobileAccess");
+const { topClasses, slotCoachNames } = require("../services/memberApp/classHistory");
+const { tenantTimeZone, todayKey } = require("../services/coaching/memberCoaching");
 const { resolveMemberAppConfig, guestsAllowed } = require("../services/memberApp/config");
 
 const INVALID_LOGIN = {
@@ -496,6 +498,8 @@ const getAttendance = async (req, res) => {
         const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const skip = (page - 1) * limit;
+        // The year's classes and the class coaches are only for the app's share pictures.
+        const pictures = req.memberAppConfig?.modules?.pictures === true;
 
         const [row] = await Member.aggregate([
             { $match: { _id: new mongoose.Types.ObjectId(req.memberAuth.memberId) } },
@@ -514,23 +518,34 @@ const getAttendance = async (req, res) => {
                 $project: {
                     total: { $size: "$checkins" },
                     items: { $slice: [{ $reverseArray: "$checkins" }, skip, limit] },
+                    // Only the first page carries the year's classes.
+                    ...(pictures && page === 1 ? { classes: { $map: {
+                        input: { $filter: { input: "$checkins", as: "c", cond: { $ne: [{ $ifNull: ["$$c.sessionId", null] }, null] } } },
+                        as: "c",
+                        in: { sessionId: "$$c.sessionId", sessionName: "$$c.sessionName", createdAt: "$$c.createdAt" },
+                    } } } : {}),
                 },
             },
         ]);
 
         const items = row?.items || [];
         const locationIds = [...new Set(items.map((i) => i.locationId).filter(Boolean).map(String))];
-        const locations = locationIds.length
-            ? await Location.find({ _id: { $in: locationIds } }).select("name").lean()
-            : [];
+        const [locations, coaches] = await Promise.all([
+            locationIds.length ? Location.find({ _id: { $in: locationIds } }).select("name").lean() : [],
+            slotCoachNames(pictures ? [...new Set(items.map((i) => i.slotId).filter(Boolean).map(String))] : []),
+        ]);
         const locationName = new Map(locations.map((l) => [String(l._id), l.name]));
 
         return res.json({
+            ...(pictures && page === 1
+                ? { topClasses: topClasses(row?.classes || [], { today: todayKey(req.tenant, new Date()), timeZone: tenantTimeZone(req.tenant) }) }
+                : {}),
             items: items.map((entry) => ({
                 id: String(entry._id),
                 at: entry.createdAt || null,
                 kind: checkInKind(entry),
                 sessionName: entry.sessionName || null,
+                coachName: coaches.get(String(entry.slotId)) || null,
                 packageName: entry.packageName || null,
                 branch: entry.locationId ? locationName.get(String(entry.locationId)) || null : null,
             })),

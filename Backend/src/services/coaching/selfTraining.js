@@ -12,12 +12,14 @@ const WorkoutPlan = require("../../models/WorkoutPlan");
 const BodyMeasurement = require("../../models/BodyMeasurement");
 const { activePtSubscription } = require("../../utils/coachingAccess");
 const { localDateKey, addLocalDays } = require("../bi/time");
+const { sessionsOf } = require("../payroll/ptSessionValue");
+const { pictureYear } = require("../memberApp/classHistory");
 const { searchExercises } = require("../exercises/exerciseSearch");
 const { loadLoggedVersions, workoutSessions } = require("./adherence");
 const { feedbackView } = require("./workoutFeedback");
 const { CoachingError, tenantTimeZone, todayKey } = require("./memberCoaching");
 const { loadMemberForCoaching } = require("./planLifecycle");
-const { computeRecords, weekStreak, visitMilestone, computeInsights } = require("./trainingInsights");
+const { computeRecords, computeLifts, muscleSets, weekStreak, visitMilestone, computeInsights } = require("./trainingInsights");
 
 // Wider than a plan's 7 days: a workout kept on the phone offline must not be refused when it is finally sent.
 const PAST_DAYS = 30;
@@ -59,6 +61,7 @@ function planWorkouts(sessions) {
         exercises: session.exercises.filter((ex) => ex.exerciseId).map((ex) => ({
             exerciseId: ex.exerciseId,
             name: nameView(ex.nameSnapshot),
+            primaryMuscle: ex.primaryMuscle || null,
             trackingType: ex.trackingType,
             sets: ex.sets
                 .filter((s) => s.target?.type !== "warmup" && (s.done || s.actualReps != null || s.actualWeightKg != null))
@@ -72,7 +75,7 @@ function planWorkouts(sessions) {
     }));
 }
 
-/** The member's PT periods and every check-in time, without loading the whole member. */
+/** The member's PT periods, every check-in time and every PT session, without loading the whole member. */
 async function loadActivity(memberId) {
     const [row] = await Member.aggregate([
         { $match: { _id: new mongoose.Types.ObjectId(String(memberId)) } },
@@ -84,6 +87,7 @@ async function loadActivity(memberId) {
                 as: "l",
                 in: "$$l.createdAt",
             } },
+            ptLogs: { $filter: { input: { $ifNull: ["$userlog", []] }, as: "l", cond: { $eq: ["$$l.type", "pt-session"] } } },
         } },
     ]).exec();
     return row || { visits: [] };
@@ -105,7 +109,26 @@ async function loadAllWorkouts(memberId) {
     return [...own.map(workoutView), ...planned];
 }
 
-/** @param {{ records, measurements, insights, ptPreview }} parts  what the owner left on (services/memberApp/config) */
+/** The member's year in numbers, for the picture they share. All of January still shows the year that just ended. */
+function yearTotals({ workouts, visits, ptLogs = [], today, timeZone }) {
+    const year = String(pictureYear(today));
+    const inYear = (date) => date.startsWith(year);
+    const done = workouts.filter((w) => inYear(w.date) && w.exercises.some((ex) => ex.sets.length));
+    const kg = done.flatMap((w) => w.exercises)
+        .filter((ex) => ex.trackingType === "reps_weight")
+        .flatMap((ex) => ex.sets)
+        .reduce((sum, s) => sum + (s.reps || 0) * (s.weightKg || 0), 0);
+    return {
+        year: Number(year),
+        workouts: done.length,
+        kg: Math.round(kg),
+        records: computeRecords(workouts.filter((w) => w.date.slice(0, 4) <= year)).filter((r) => inYear(r.date) && r.beatsEarlier).length,
+        visits: new Set(visits.filter(inYear)).size,
+        ptSessions: ptLogs.filter((l) => l.createdAt && inYear(localDateKey(new Date(l.createdAt), timeZone))).reduce((n, l) => n + sessionsOf(l), 0),
+    };
+}
+
+/** @param {{ records, measurements, insights, ptPreview, pictures }} parts  what the owner left on (services/memberApp/config) */
 async function getOverview({ memberId, tenant, parts, now = new Date() }) {
     const timeZone = tenantTimeZone(tenant);
     const today = todayKey(tenant, now);
@@ -124,6 +147,7 @@ async function getOverview({ memberId, tenant, parts, now = new Date() }) {
     const records = computeRecords(everything);
     const streakWeeks = weekStreak([...visits, ...everything.map((w) => w.date)], today);
     const hasPt = Boolean(activePtSubscription(member, now));
+    const forPictures = parts.records && parts.pictures;
     const insights = parts.insights
         ? computeInsights({
             records,
@@ -142,6 +166,10 @@ async function getOverview({ memberId, tenant, parts, now = new Date() }) {
         workouts: workouts.slice(0, RECENT_WORKOUTS),
         streakWeeks: parts.records ? streakWeeks : null,
         milestone: parts.records ? visitMilestone(visits.length) : null,
+        year: forPictures ? yearTotals({ workouts: everything, visits, ptLogs: member.ptLogs, today, timeZone }) : null,
+        // Both are for pictures the member shares.
+        lifts: forPictures ? computeLifts(everything) : [],
+        muscles: forPictures ? muscleSets(everything.filter((w) => w.date >= monthAgo && w.date <= today)) : [],
         records: parts.records
             ? records.slice(0, MAX_RECORDS).map((r) => ({
                 exerciseId: r.exerciseId, name: r.name, trackingType: r.trackingType, set: r.set, date: r.date,
@@ -250,4 +278,4 @@ async function listForStaff(user, memberId) {
     };
 }
 
-module.exports = { getOverview, findExercises, saveWorkout, deleteWorkout, listForStaff, planWorkouts, loadAllWorkouts };
+module.exports = { getOverview, findExercises, saveWorkout, deleteWorkout, listForStaff, planWorkouts, loadAllWorkouts, yearTotals };

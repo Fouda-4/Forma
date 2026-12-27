@@ -16,6 +16,8 @@ const BUSY_VISITS = 12; // in the last 30 days
 const STREAK_WEEKS = [4, 8, 12, 26, 52];
 const MILESTONES = [10, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000];
 const MAX_PER_TYPE = 2;
+const LIFT_DAYS = 3; // days with an exercise before "then and now" says anything
+const MAX_LIFTS = 10;
 
 const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
 
@@ -70,6 +72,45 @@ function computeRecords(workouts) {
             };
         })
         .sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+/**
+ * Weight exercises the member got stronger at, biggest gain first: the heaviest weight of the first day, then each day
+ * that beat every earlier one.
+ */
+function computeLifts(workouts) {
+    const byExercise = new Map();
+    for (const workout of [...workouts].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+        for (const ex of workout.exercises || []) {
+            if (!ex.exerciseId || ex.trackingType !== "reps_weight") continue;
+            const weightKg = Math.max(0, ...(ex.sets || []).filter((s) => s.reps > 0).map((s) => Number(s.weightKg) || 0));
+            if (!weightKg) continue;
+            const key = String(ex.exerciseId);
+            const row = byExercise.get(key) || { exerciseId: key, days: new Set(), points: [] };
+            row.name = ex.name;
+            row.days.add(workout.date);
+            const last = row.points[row.points.length - 1];
+            if (last?.date === workout.date) last.weightKg = Math.max(last.weightKg, weightKg);
+            else if (!last || weightKg > last.weightKg) row.points.push({ date: workout.date, weightKg });
+            byExercise.set(key, row);
+        }
+    }
+    const gain = ({ points }) => points[points.length - 1].weightKg / points[0].weightKg;
+    return [...byExercise.values()]
+        .filter((row) => row.days.size >= LIFT_DAYS && row.points.length > 1)
+        .sort((a, b) => gain(b) - gain(a))
+        .slice(0, MAX_LIFTS)
+        .map(({ exerciseId, name, points }) => ({ exerciseId, name, points }));
+}
+
+/** Sets done per main muscle, most first. Cardio trains no one muscle. */
+function muscleSets(workouts) {
+    const sets = new Map();
+    for (const ex of workouts.flatMap((w) => w.exercises || [])) {
+        if (!ex.primaryMuscle || ex.primaryMuscle === "cardio" || !ex.sets?.length) continue;
+        sets.set(ex.primaryMuscle, (sets.get(ex.primaryMuscle) || 0) + ex.sets.length);
+    }
+    return [...sets].map(([muscle, count]) => ({ muscle, sets: count })).sort((a, b) => b.sets - a.sets);
 }
 
 /** Weeks in a row (Saturday to Friday) with at least one active day. This week does not break it while it is still open. */
@@ -133,4 +174,4 @@ function computeInsights({ records, weights, visitsLast30, streakWeeks, hasPt, t
     return out;
 }
 
-module.exports = { setScore, computeRecords, weekStreak, visitMilestone, computeInsights, daysBetween, STREAK_WEEKS };
+module.exports = { setScore, computeRecords, computeLifts, muscleSets, weekStreak, visitMilestone, computeInsights, daysBetween, STREAK_WEEKS };

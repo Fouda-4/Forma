@@ -9,6 +9,8 @@ const coachAppProfileSchema = new mongoose.Schema(
     {
         user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
         published: { type: Boolean, default: false },
+        // The coach agreed that clients may post pictures with their name and photo ("Me and my coach").
+        inMemberPictures: { type: Boolean, default: false },
         photoKey: { type: String, default: null },
         bio: { type: String, default: "", trim: true, maxlength: 600 },
         specialties: { type: [{ type: String, trim: true, maxlength: 60 }], default: [] },

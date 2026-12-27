@@ -78,7 +78,7 @@ const getExerciseDetail = async (req, res) => {
 /** GET /coach — the member's coach and the coach's latest notes on their workouts. */
 const getCoach = async (req, res) => {
     try {
-        res.json(await coachNotes.getCoachSection({ memberId: memberIdOf(req), tenant: req.tenant }));
+        res.json(await coachNotes.getCoachSection({ memberId: memberIdOf(req), tenant: req.tenant, pictures: req.memberAppConfig?.modules?.pictures === true }));
     } catch (error) {
         sendError(res, error, "coach section");
     }

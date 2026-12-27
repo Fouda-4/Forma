@@ -184,6 +184,7 @@ const memberAppSettingsSchema = new mongoose.Schema(
             requests: { type: Boolean, default: false },
             coaching: { type: Boolean, default: false },
             training: { type: Boolean, default: false },
+            pictures: { type: Boolean, default: false },
         },
         // Parts of My training (services/memberApp/config TRAINING_PARTS).
         training: {

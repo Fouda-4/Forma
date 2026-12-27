@@ -26,6 +26,7 @@ const MODULE_FEATURES = Object.freeze({
     requests: "app_requests",
     coaching: "app_coaching",
     training: "app_training",
+    pictures: "app_pictures",
 });
 
 /** Payment mode → feature key. Owner switches for these arrive with their phases. */

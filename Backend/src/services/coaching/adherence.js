@@ -434,6 +434,7 @@ function workoutSessions(logs, plans, versions = []) {
                     number: i + 1,
                     exerciseId: idOf(ex.exerciseId),
                     nameSnapshot: ex.nameSnapshot || null,
+                    primaryMuscle: ex.primaryMuscle || null,
                     trackingType: ex.trackingType || "reps_weight",
                     sets: (ex.sets || []).map((set, s) => setView(set, logged.get(`${i}:${s}`), s)),
                 }));

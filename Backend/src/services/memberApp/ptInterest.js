@@ -231,6 +231,7 @@ async function staffProfileView(user, profile) {
         ...(await profileView(user, profile)),
         role: user.role,
         published: Boolean(profile?.published),
+        inMemberPictures: Boolean(profile?.inMemberPictures),
         results: (profile?.results || []).map((r) => ({ text: r.text, clientAgreed: Boolean(r.clientAgreed) })),
     };
 }

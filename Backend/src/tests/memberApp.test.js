@@ -63,7 +63,7 @@ beforeAll(() => {
 
 describe("member app feature keys", () => {
     it("registers every module and payment mode key, off by default, in the Member App group", () => {
-        for (const key of ["app_catalog", "app_booking", "app_purchases", "app_requests", "app_pay_at_gym", "app_pay_instapay", "app_pay_online"]) {
+        for (const key of ["app_catalog", "app_booking", "app_purchases", "app_requests", "app_pictures", "app_pay_at_gym", "app_pay_instapay", "app_pay_online"]) {
             const meta = FEATURE_BY_KEY.get(key);
             expect(meta, key).toBeTruthy();
             expect(meta.moduleGroup).toBe("member_app");
@@ -108,17 +108,24 @@ describe("guest usernames", () => {
 });
 
 describe("resolveMemberAppConfig", () => {
+    it("gives share pictures only to a gym that was granted them and switched them on", () => {
+        const pictures = (features, on) => resolveMemberAppConfig(tenantWith({ features, memberApp: { modules: { pictures: on } } })).modules.pictures;
+        expect([pictures([], true), pictures(["app_pictures"], false), pictures(["app_pictures"], true)]).toEqual([false, false, true]);
+        expect(unentitledSwitches({ pictures: true }, memberAppEntitlements(tenantWith()))).toEqual(["app_pictures"]);
+        expect(memberAppSettingsSchema.safeParse({ modules: { pictures: true } }).success).toBe(true);
+    });
+
     it("needs both the Forma grant and the owner switch", () => {
         const switchedOn = { modules: { catalog: true, booking: true, requests: true } };
         // Owner switched on, not granted → off
         expect(resolveMemberAppConfig(tenantWith({ memberApp: switchedOn })).modules)
-            .toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false });
+            .toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false, pictures: false });
         // Granted, not switched on → off
         expect(resolveMemberAppConfig(tenantWith({ features: ALL_APP_KEYS })).modules)
-            .toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false });
+            .toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false, pictures: false });
         // Both → on
         expect(resolveMemberAppConfig(tenantWith({ features: ALL_APP_KEYS, memberApp: switchedOn })).modules)
-            .toEqual({ catalog: true, booking: true, purchases: false, requests: true, coaching: false, training: false });
+            .toEqual({ catalog: true, booking: true, purchases: false, requests: true, coaching: false, training: false, pictures: false });
     });
 
     it("turns My training parts on by default, and the PT preview only with PT", () => {

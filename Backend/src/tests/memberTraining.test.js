@@ -25,6 +25,10 @@ const coachNotes = require("../services/coaching/coachNotes");
 const WorkoutPlan = require("../models/WorkoutPlan");
 const FormClip = require("../models/FormClip");
 const WeeklyCheckIn = require("../models/WeeklyCheckIn");
+const Location = require("../models/Location");
+const SessionSlot = require("../models/SessionSlot");
+const { getAttendance } = require("../controllers/memberPortalController");
+const { topClasses } = require("../services/memberApp/classHistory");
 const push = require("../services/push/memberPush");
 const { staffMeasurementFilter } = require("../utils/coachingAccess");
 const { selfWorkoutSchema, coachProfileSchema, reviewInterestSchema } = require("../validation/memberTrainingSchemas");
@@ -35,7 +39,7 @@ const tenant = { _id: oid(), settings: { locale: { timezone: "Africa/Cairo" } } 
 const memberId = oid();
 const coachId = oid();
 const PT = { startDate: new Date("2026-12-01"), endDate: new Date("2026-12-31"), sessions: 8 };
-const allParts = { records: true, measurements: true, insights: true, ptPreview: true };
+const allParts = { records: true, measurements: true, insights: true, ptPreview: true, pictures: true };
 
 /** A query that resolves to `value` however it is chained. */
 function query(value) {
@@ -140,7 +144,85 @@ describe("own workouts", () => {
         const noPreview = await training.getOverview({ memberId, tenant, parts: { ...allParts, ptPreview: false }, now: NOW });
         expect(noPreview.insights.some((i) => i.offerPt || i.type === "no_plan")).toBe(false);
         const off = await training.getOverview({ memberId, tenant, parts: { records: false, insights: false, ptPreview: false }, now: NOW });
-        expect(off).toMatchObject({ streakWeeks: null, milestone: null, records: [], insights: [] });
+        expect(off).toMatchObject({ streakWeeks: null, milestone: null, year: null, records: [], insights: [] });
+    });
+
+    it("adds up the year, and keeps showing it through January", () => {
+        const input = {
+            workouts: [
+                workout("2027-01-05", [set(200, 5)]),
+                workout("2026-12-15", [set(80, 5), set(null, 20)]),
+                workout("2026-03-01", [set(60, 10)]),
+                workout("2026-02-01", []), // a plan day with nothing ticked
+                workout("2025-12-30", [set(50, 10)]),
+            ],
+            visits: ["2026-12-15", "2026-12-15", "2026-03-01", "2025-12-30"],
+            ptLogs: [{ type: "pt-session", createdAt: new Date("2026-05-01T10:00:00Z") }, { type: "pt-session", createdAt: new Date("2025-12-31T23:30:00Z") }],
+            timeZone: "Africa/Cairo",
+        };
+        // 31 December 23:30 UTC is already 1 January in Cairo.
+        const year = { year: 2026, workouts: 2, kg: 1000, records: 1, visits: 2, ptSessions: 2 };
+        expect(training.yearTotals({ ...input, today: "2026-12-31" })).toEqual(year);
+        expect(training.yearTotals({ ...input, today: "2027-01-31" })).toEqual(year);
+        expect(training.yearTotals({ ...input, today: "2027-02-01" })).toMatchObject({ year: 2027, workouts: 1, kg: 1000 });
+    });
+
+    it("follows a lift from its first weight to its best, only when it went up", () => {
+        const up = [workout("2026-12-15", [set(65, 3)]), workout("2026-12-08", [set(55, 5)]), workout("2026-12-01", [set(50, 5), set(60, 5)]), workout("2026-11-01", [set(45, 10), set(50, 0)])];
+        expect(insights.computeLifts(up)).toEqual([{ exerciseId: "a".repeat(24), name: bench, points: [
+            { date: "2026-11-01", weightKg: 45 }, { date: "2026-12-01", weightKg: 60 }, { date: "2026-12-15", weightKg: 65 },
+        ] }]);
+        expect(insights.computeLifts(up.slice(0, 2))).toEqual([]); // two days only
+        expect(insights.computeLifts(["01", "02", "03"].map((d) => workout(`2026-12-${d}`, [set(50, 5)])))).toEqual([]);
+    });
+
+    it("counts the last 30 days' sets per muscle, coach plans too, without cardio", async () => {
+        const log = (date, primaryMuscle, sets) => ({ clientId: date, date, exercises: [{ exerciseId, nameSnapshot: bench, primaryMuscle, trackingType: "reps_weight", sets: Array(sets).fill({ reps: 5, weightKg: 50 }) }] });
+        vi.spyOn(Member, "aggregate").mockReturnValue(query([{ visits: [] }]));
+        vi.spyOn(BodyMeasurement, "find").mockReturnValue(query([]));
+        vi.spyOn(SelfWorkoutLog, "find").mockReturnValue(query([log("2026-12-10", "chest", 3), log("2026-12-09", "cardio", 1), log("2026-10-01", "quads", 9)]));
+        vi.spyOn(WorkoutLog, "find").mockReturnValue(query([{ _id: "l1", planId: "p1", planVersion: 1, dayKey: "a", date: "2026-12-11", entries: [0, 1, 2, 3].map((setIdx) => ({ exerciseIdx: 0, setIdx, done: true })) }]));
+        vi.spyOn(WorkoutPlan, "find").mockReturnValue(query([{ _id: "p1", version: 1, published: { days: [{ key: "a", exercises: [
+            { exerciseId, nameSnapshot: bench, primaryMuscle: "lats", trackingType: "reps_weight", sets: Array(5).fill({ reps: 8, targetWeightKg: 40 }) },
+        ] }] } }]));
+        const out = await training.getOverview({ memberId, tenant, parts: allParts, now: NOW });
+        expect(out.muscles).toEqual([{ muscle: "lats", sets: 4 }, { muscle: "chest", sets: 3 }]);
+        expect((await training.getOverview({ memberId, tenant, parts: { ...allParts, records: false }, now: NOW }))).toMatchObject({ lifts: [], muscles: [] });
+        expect((await training.getOverview({ memberId, tenant, parts: { ...allParts, pictures: false }, now: NOW }))).toMatchObject({ year: null, lifts: [], muscles: [] });
+    });
+
+    it("ranks the year's classes by visits, under their latest name", () => {
+        const at = (sessionId, sessionName, day) => ({ sessionId, sessionName, createdAt: new Date(`${day}T10:00:00Z`) });
+        const checkIns = [at("s", "Old Spin", "2025-06-01"), at("s", "Spin", "2026-01-02"), at("y", "Yoga", "2026-02-01"), at("s", "Spinning", "2026-03-01"), { createdAt: NOW }];
+        const top = { year: 2026, classes: [{ name: "Spinning", visits: 2 }, { name: "Yoga", visits: 1 }] };
+        expect(topClasses(checkIns, { today: "2026-12-17", timeZone: "Africa/Cairo" })).toEqual(top);
+        expect(topClasses(checkIns, { today: "2027-01-20", timeZone: "Africa/Cairo" })).toEqual(top);
+    });
+
+    it("lists check-ins with the class's coach, and the year's classes on the first page only", async () => {
+        const [slotId, guestSlot, locationId, omar] = [oid(), oid(), oid(), oid()];
+        const spin = { _id: oid(), createdAt: NOW, sessionId: oid(), sessionName: "Spinning", text: "Session", locationId };
+        const items = [{ ...spin, slotId }, { ...spin, slotId: guestSlot }, spin, { _id: oid(), createdAt: NOW, text: "Checked in" }];
+        vi.spyOn(Member, "aggregate").mockImplementation(async (steps) => [{ items, total: 3, ...(steps[2].$project.classes ? { classes: [spin, spin] } : {}) }]);
+        vi.spyOn(Location, "find").mockReturnValue(query([{ _id: locationId, name: "Nasr City" }]));
+        vi.spyOn(SessionSlot, "find").mockReturnValue(query([{ _id: slotId, coachIds: [coachId, omar] }, { _id: guestSlot, coachIds: [], guestCoachName: "Nour" }]));
+        vi.spyOn(User, "find").mockReturnValue(query([{ _id: coachId, name: "Salma" }, { _id: omar, name: "Omar" }]));
+        const get = async (page, pictures = true) => {
+            const res = { json: vi.fn(), status: vi.fn(() => res) };
+            await getAttendance({ query: { page }, memberAuth: { memberId: String(memberId) }, tenant, memberAppConfig: { modules: { pictures } } }, res);
+            return res.json.mock.calls[0][0];
+        };
+        const first = await get("1");
+        expect(first.topClasses).toEqual({ year: 2026, classes: [{ name: "Spinning", visits: 2 }] });
+        expect(first.items.map((i) => [i.kind, i.sessionName, i.coachName, i.branch])).toEqual([
+            ["session", "Spinning", "Salma, Omar", "Nasr City"], ["session", "Spinning", "Nour", "Nasr City"], ["session", "Spinning", null, "Nasr City"], ["gym", null, null, null],
+        ]);
+        const second = await get("2");
+        expect(second).not.toHaveProperty("topClasses");
+        expect(second).toMatchObject({ page: 2, total: 3, items: first.items });
+        const locked = await get("1", false);
+        expect(locked).not.toHaveProperty("topClasses");
+        expect(locked.items.map((i) => i.coachName)).toEqual([null, null, null, null]);
     });
 
     it("tells the app which records beat an earlier time", async () => {
@@ -437,6 +519,21 @@ describe("coach section in the app", () => {
         expect(self.mock.calls[0][0]).toMatchObject({ memberId });
         expect(out.coach).toMatchObject({ name: "Omar", bio: "Strength", specialties: ["Strength"] });
         expect(out.notes.map((n) => [n.kind, n.title, n.feedback.text])).toEqual([["self", "Run", "Newer"], ["plan", "Strength A", "Older"]]);
+    });
+
+    it("puts the coach in a client's picture only after the coach agreed, and counts only their own sessions", async () => {
+        const pt = (id, sessionCount) => ({ type: "pt-session", coachId: id, sessionCount });
+        vi.spyOn(Member, "findById").mockReturnValue(query({ current_couch: coachId, userlog: [pt(coachId, 2), pt(undefined, 1), pt(oid(), 5), pt(null, 1), { type: "check-in" }] }));
+        vi.spyOn(User, "findOne").mockReturnValue(query({ _id: coachId, name: "Omar" }));
+        const profile = vi.spyOn(CoachAppProfile, "findOne").mockReturnValue(query({ published: true }));
+        vi.spyOn(WorkoutLog, "find").mockReturnValue(query([]));
+        vi.spyOn(SelfWorkoutLog, "find").mockReturnValue(query([]));
+        expect((await coachNotes.getCoachSection({ memberId, pictures: true })).coach).toMatchObject({ inPictures: false, sessionsTogether: 0 });
+        profile.mockReturnValue(query({ published: true, inMemberPictures: true }));
+        expect((await coachNotes.getCoachSection({ memberId, pictures: true })).coach).toMatchObject({ inPictures: true, sessionsTogether: 3 });
+        expect((await coachNotes.getCoachSection({ memberId, pictures: false })).coach).toMatchObject({ inPictures: false, sessionsTogether: 0 });
+        const old = { published: true, bio: "", specialties: [], certificates: [], results: [] };
+        expect(coachProfileSchema.parse(old)).not.toHaveProperty("inMemberPictures"); // an older dashboard leaves it alone
     });
 
     it("has no coach card before a coach is linked", async () => {

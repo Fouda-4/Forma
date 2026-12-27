@@ -1061,6 +1061,7 @@ const memberAppSettingsSchema = z.object({
         requests: z.boolean().optional(),
         coaching: z.boolean().optional(),
         training: z.boolean().optional(),
+        pictures: z.boolean().optional(),
     }).strict().optional(),
     training: z.object({
         records: z.boolean().optional(),

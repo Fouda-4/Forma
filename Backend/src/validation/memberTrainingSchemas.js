@@ -36,6 +36,8 @@ const exerciseQuerySchema = z.object({
 const shortList = (max, items) => z.array(z.string().trim().min(1).max(max)).max(items);
 const coachProfileSchema = z.object({
     published: z.boolean(),
+    // Optional: a dashboard opened before this existed must still save, without changing it.
+    inMemberPictures: z.boolean().optional(),
     bio: z.string().trim().max(600),
     specialties: shortList(60, 10),
     certificates: shortList(120, 10),

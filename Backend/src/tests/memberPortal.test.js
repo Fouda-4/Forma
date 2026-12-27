@@ -388,7 +388,7 @@ describe("member mobile app entitlement", () => {
         expect(next).toHaveBeenCalled();
         expect(req.memberAuth.mobile).toBe(true);
         expect(req.memberAuth.viewer).toBe("member");
-        expect(req.memberAppConfig.modules).toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false });
+        expect(req.memberAppConfig.modules).toEqual({ catalog: false, booking: false, purchases: false, requests: false, coaching: false, training: false, pictures: false });
         vi.restoreAllMocks();
     });
 });

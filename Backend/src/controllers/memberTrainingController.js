@@ -20,7 +20,11 @@ const handle = (what, fn) => async (req, res) => {
 };
 
 const getOverview = handle("training overview", (req) =>
-    training.getOverview({ memberId: memberIdOf(req), tenant: req.tenant, parts: req.memberAppConfig.training }));
+    training.getOverview({
+        memberId: memberIdOf(req),
+        tenant: req.tenant,
+        parts: { ...req.memberAppConfig.training, pictures: req.memberAppConfig.modules.pictures },
+    }));
 
 const getExercises = handle("training exercises", (req, res) => {
     const query = parse(exerciseQuerySchema, req.query, res);

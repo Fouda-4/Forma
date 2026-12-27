@@ -335,6 +335,8 @@ const AR = {
   // Owner: Member App tab, one row per feature
   'Shop and schedule': 'المتجر والجدول',
   'Members only': 'الأعضاء فقط',
+  'Share pictures': 'مشاركة الصور',
+  'Adds My pictures in Account and Share buttons on classes, badges and workouts. Members post them with your name and logo on them. Workout pictures also need My training or Coaching plans.': 'يضيف صفحة "صوري للمشاركة" في الحساب، وأزرار مشاركة على الحصص والشارات والتمارين. ينشرها الأعضاء وعليها اسم ناديك وشعاره. صور التمارين تحتاج أيضًا إلى "تدريبي" أو "خطط التدريب".',
   'Adds the Shop tab with your packages, and the Schedule tab if you run classes. This is for looking only: booking and buying are the next two switches.': 'يضيف تبويب المتجر وفيه باقاتك، وتبويب الجدول إذا كان لديك حصص. للمشاهدة فقط: الحجز والشراء في المفتاحين التاليين.',
   'Adds a Book button to each class, the waitlist for full classes, and Bookings under My activity.': 'يضيف زر الحجز لكل حصة، وقائمة الانتظار للحصص المكتملة، وقسم الحجوزات داخل نشاطي.',
   'Buying in the app': 'الشراء من التطبيق',

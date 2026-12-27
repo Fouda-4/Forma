@@ -6,6 +6,7 @@ import Layout from '../../components/Layout';
 import usePageTitle from '../../hooks/usePageTitle';
 import { Alert, Avatar, Btn, Card, CardHeader, CardListSkeleton, EmptyState, Input, Modal, PageHeader, Select, Switch, Textarea } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
+import { useTenant } from '../../context/TenantContext';
 import { useI18n } from '../../i18n/useI18n';
 import { useFormat } from '../../i18n/useFormat';
 import { readyForUpload } from '../../lib/shrinkImage';
@@ -90,9 +91,11 @@ function Requests() {
 
 function ProfileEditor({ profile, own, onSaved }) {
   const { t } = useI18n();
+  const { hasFeature } = useTenant();
   const photoInput = useId();
   const [form, setForm] = useState({
     published: profile.published,
+    inMemberPictures: Boolean(profile.inMemberPictures),
     bio: profile.bio,
     specialties: profile.specialties.join('\n'),
     certificates: profile.certificates.join('\n'),
@@ -117,6 +120,7 @@ function ProfileEditor({ profile, own, onSaved }) {
   };
   const save = () => run(() => saveCoachAppProfile(profile.id, {
     published: form.published,
+    inMemberPictures: form.inMemberPictures,
     bio: form.bio.trim(),
     specialties: lines(form.specialties),
     certificates: lines(form.certificates),
@@ -152,6 +156,16 @@ function ProfileEditor({ profile, own, onSaved }) {
         checked={form.published}
         onChange={(v) => set('published', v)}
       />
+      {hasFeature('app_pictures') && (
+        <Switch
+          label={t('Allow pictures with clients')}
+          hint={own
+            ? t('Your PT clients can post a picture with your name, your photo and your number of sessions together.')
+            : t('PT clients can post a picture with this coach\'s name and photo. Turn it on only if the coach agreed.')}
+          checked={form.inMemberPictures}
+          onChange={(v) => set('inMemberPictures', v)}
+        />
+      )}
       <Textarea label={t('About')} value={form.bio} maxLength={600} onChange={(e) => set('bio', e.target.value)} />
       <Textarea label={t('Specialties')} hint={t('One per line, up to {count}', { count: MAX_LIST })} value={form.specialties} onChange={(e) => set('specialties', e.target.value)} />
       <Textarea label={t('Certificates')} hint={t('One per line, up to {count}', { count: MAX_LIST })} value={form.certificates} onChange={(e) => set('certificates', e.target.value)} />

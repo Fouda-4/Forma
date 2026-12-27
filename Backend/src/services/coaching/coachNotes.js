@@ -11,6 +11,7 @@ const WorkoutPlan = require("../../models/WorkoutPlan");
 const { profileView } = require("../memberApp/ptInterest");
 const { feedbackView } = require("./workoutFeedback");
 const { localDateKey } = require("../bi/time");
+const { ptLogCoachId, sessionsOf } = require("../payroll/ptSessionValue");
 const { tenantTimeZone } = require("./memberCoaching");
 const { MEMBER_FIELDS, renewalReason, sincePtStart } = require("./monthlyReport");
 const MemberRequest = require("../../models/MemberRequest");
@@ -45,8 +46,15 @@ async function renewalFor(memberId, tenant, now) {
     };
 }
 
-async function getCoachSection({ memberId, tenant, now = new Date() }) {
-    const member = await Member.findById(memberId).select("current_couch").lean().exec();
+/** For "Me and my coach", a picture the member shares: only with a coach who agreed to be in it. */
+function togetherView(member, coachId, profile) {
+    if (!profile?.inMemberPictures) return { inPictures: false, sessionsTogether: 0 };
+    const logs = (member.userlog || []).filter((l) => l.type === "pt-session" && ptLogCoachId(l, member) === String(coachId));
+    return { inPictures: true, sessionsTogether: logs.reduce((n, l) => n + sessionsOf(l), 0) };
+}
+
+async function getCoachSection({ memberId, tenant, pictures = false, now = new Date() }) {
+    const member = await Member.findById(memberId).select("current_couch userlog.type userlog.coachId userlog.sessionCount").lean().exec();
     const coachId = member?.current_couch;
     const [coachUser, profile, planLogs, selfLogs] = await Promise.all([
         coachId ? User.findOne({ _id: coachId, isBlocked: { $ne: true } }).select("name").lean().exec() : null,
@@ -69,7 +77,7 @@ async function getCoachSection({ memberId, tenant, now = new Date() }) {
         logger.warn("coaching", "Renew prompt failed", { error: error.message });
         return null;
     });
-    return { coach: coachUser ? await profileView(coachUser, profile) : null, notes, renewal };
+    return { coach: coachUser ? { ...(await profileView(coachUser, profile)), ...togetherView(member, coachId, pictures ? profile : null) } : null, notes, renewal };
 }
 
 module.exports = { getCoachSection, renewalReason };

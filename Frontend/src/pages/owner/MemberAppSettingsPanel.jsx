@@ -5,7 +5,7 @@ import { getMemberAppSettings, testMemberAppOnline, updateMemberAppSettings } fr
 import { Alert, Btn, Card, CardHeader, Input, Select, Spinner, Switch, Textarea } from '../../components/ui';
 import { useI18n } from '../../i18n/useI18n';
 
-const MODULE_ORDER = ['catalog', 'booking', 'purchases', 'requests', 'coaching', 'training'];
+const MODULE_ORDER = ['catalog', 'booking', 'purchases', 'requests', 'coaching', 'training', 'pictures'];
 const TRAINING_PARTS = ['records', 'measurements', 'insights', 'ptPreview'];
 // Format examples, not prose: the same in every language.
 const IPA_EXAMPLE = 'yourgym@instapay';
@@ -48,6 +48,11 @@ function useLabels() {
         label: t('My training'),
         who: t('Members only'),
         hint: t('Every member logs their own workouts, with or without PT. Coaches see them only while the member has PT'),
+      },
+      pictures: {
+        label: t('Share pictures'),
+        who: t('Members only'),
+        hint: t('Adds My pictures in Account and Share buttons on classes, badges and workouts. Members post them with your name and logo on them. Workout pictures also need My training or Coaching plans.'),
       },
     },
     training: {
