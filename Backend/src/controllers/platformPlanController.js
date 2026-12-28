@@ -695,8 +695,11 @@ async function updateCoupon(req, res) {
         if (expiresAt !== undefined) updates.expiresAt = expiresAt || null;
         if (isActive !== undefined) updates.isActive = Boolean(isActive);
 
-        const coupon = await Coupon.findByIdAndUpdate(id, updates, { new: true });
+        const coupon = await Coupon.findById(id);
         if (!coupon) return res.status(404).json({ message: "Coupon not found" });
+        coupon.set(updates);
+        await coupon.validate(); // a type change must recheck the saved discount
+        await coupon.save();
         res.json(coupon);
     } catch (err) {
         res.status(400).json({ message: err.message });

@@ -33,8 +33,8 @@ export default function ProcessRefundModal({
   });
 
   const tenants = tenantsData || [];
-  const selectedTenant = tenants.find((t) => t._id === tenantId);
-  const isLifetimeSubscriber = selectedTenant?.billing?.cycle === "lifetime";
+  const selectedTenant = tenants.find((t) => t.id === tenantId);
+  const isLifetimeSubscriber = selectedTenant?.cycle === "lifetime";
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -111,8 +111,8 @@ export default function ProcessRefundModal({
           >
             <option value="">Select gym subscriber...</option>
             {tenants.map((t) => (
-              <option key={t._id} value={t._id}>
-                {t.name} ({t.slug}) - {t.billing?.cycle || "monthly"}
+              <option key={t.id} value={t.id}>
+                {t.name} ({t.slug}) - {t.cycle || "monthly"}
               </option>
             ))}
           </Select>

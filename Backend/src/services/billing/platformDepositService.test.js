@@ -2,6 +2,7 @@ const {
     resolveDepositAmounts,
     applyDepositPayment,
     applyDepositSettlement,
+    rebaseOpenDeposit,
     activateBillingPeriod,
     remainingDue,
 } = require("./platformDepositService");
@@ -31,6 +32,28 @@ describe("platformDepositService", () => {
         expect(tenant.billing.deposit.requiredAmount).toBe(1000);
         expect(tenant.billing.deposit.graceEndsAt).toEqual(new Date(NOW.getTime() + 14 * 24 * 60 * 60 * 1000));
         expect(tenant.currentPeriodEnd).toBeUndefined();
+    });
+
+    it("moves an open deposit to a new price and takes refunds off it", () => {
+        const tenant = {
+            billing: { deposit: { requiredAmount: 19500, paidAmount: 300, paidPercent: 1.54, status: "partial" } },
+        };
+        expect(rebaseOpenDeposit(tenant, { requiredAmount: 9000 })).toBe(true);
+        expect(remainingDue(tenant)).toBe(8700);
+        expect(rebaseOpenDeposit(tenant, { requiredAmount: 300 })).toBe(false);
+        expect(tenant.billing.deposit.requiredAmount).toBe(9000);
+        rebaseOpenDeposit(tenant, { maxPaid: 0 });
+        expect(tenant.billing.deposit).toMatchObject({ paidAmount: 0, status: "pending" });
+        expect(remainingDue(tenant)).toBe(9000);
+    });
+
+    it("starts a new deposit from zero after an earlier one was settled", () => {
+        const tenant = {
+            billing: { deposit: { requiredAmount: 3000, paidAmount: 3000, paidPercent: 100, status: "settled" } },
+        };
+        const result = applyDepositPayment(tenant, { amount: 1000, planPrice: 4000, now: NOW });
+        expect(result.settled).toBe(false);
+        expect(tenant.billing.deposit).toMatchObject({ requiredAmount: 4000, paidAmount: 1000, status: "partial" });
     });
 
     it("settles remaining balance and reports settled", () => {

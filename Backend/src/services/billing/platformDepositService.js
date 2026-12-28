@@ -78,6 +78,28 @@ function depositSnapshot(tenant) {
         : null;
 }
 
+function openDeposit(tenant) {
+    const deposit = depositSnapshot(tenant);
+    return ["pending", "partial", "overdue"].includes(deposit?.status) ? deposit : null;
+}
+
+/**
+ * Keep an open deposit in step with a new price, or with money refunded from it.
+ * Returns false, changing nothing, when what was paid already covers the new price.
+ */
+function rebaseOpenDeposit(tenant, { requiredAmount, maxPaid } = {}) {
+    const deposit = openDeposit(tenant);
+    if (!deposit) return true;
+    const required = requiredAmount > 0 ? roundMoney(requiredAmount) : Number(deposit.requiredAmount) || 0;
+    const paid = roundMoney(Math.max(0, Math.min(Number(deposit.paidAmount) || 0, maxPaid ?? Infinity)));
+    if (paid > 0 && paid >= required) return false;
+    deposit.requiredAmount = required;
+    deposit.paidAmount = paid;
+    deposit.paidPercent = required > 0 ? roundPercent((paid / required) * 100) : 0;
+    if (paid === 0) deposit.status = "pending";
+    return true;
+}
+
 function remainingDue(tenant) {
     const deposit = depositSnapshot(tenant);
     if (!deposit || deposit.status === "none" || deposit.status === "settled" || deposit.status === "waived") {
@@ -102,7 +124,8 @@ function applyDepositPayment(tenant, {
     const resolved = resolveDepositAmounts({ planPrice, amount, percent });
     if (!tenant.billing) tenant.billing = {};
 
-    const existing = depositSnapshot(tenant);
+    // A finished deposit belongs to an earlier period; its money must not count toward this one.
+    const existing = openDeposit(tenant);
     const requiredAmount = existing?.requiredAmount > 0
         ? Number(existing.requiredAmount)
         : resolved.planPrice;
@@ -188,6 +211,7 @@ function activateBillingPeriod(tenant, {
     tenant.status = "active";
     tenant.billing.cycle = cycle || tenant.billing.cycle || "monthly";
     tenant.billing.intervalCount = intervalCount || tenant.billing.intervalCount || 1;
+    if ([3, 6, 12].includes(months)) tenant.billing.periodMonths = months;
     tenant.currentPeriodEnd = new Date(now.getTime() + months * 30 * DAY_MS);
     if (tenant.dunning) {
         tenant.dunning = {
@@ -223,6 +247,7 @@ module.exports = {
     resolveDepositAmounts,
     depositSnapshot,
     remainingDue,
+    rebaseOpenDeposit,
     applyDepositPayment,
     applyDepositSettlement,
     activateBillingPeriod,

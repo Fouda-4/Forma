@@ -4,6 +4,7 @@ const Invoice = require("../models/Invoice");
 const BillingEvent = require("../models/BillingEvent");
 const Tenant = require("../models/Tenant");
 const Plan = require("../models/Plan");
+const TenantType = require("../models/TenantType");
 const AuditLog = require("../models/AuditLog");
 const billingService = require("../services/billing/billingService");
 const invoiceService = require("../services/invoiceService");
@@ -19,6 +20,8 @@ const { assessLimitChange, overLimitResponse } = require("../services/planLimitS
 const { escapeRegex } = require("../utils/username");
 const { invalidateAuthContext } = require("../middleware/authContextCache");
 const { invalidateTenantCache, invalidatePlatformCache } = require("../utils/cacheInvalidator");
+const { undoCancellation, clearDunning } = require("../services/billing/dunningService");
+const { populateEntitlement, entitlementFromTenant } = require("../utils/entitlementLoader");
 const { normalizePaymentMethod } = require("../constants/paymentMethods");
 
 function normalizePaymentKind(value) {
@@ -27,13 +30,29 @@ function normalizePaymentKind(value) {
     return "full_period";
 }
 
-async function resolvePlanPriceAmount(payment) {
-    const planPrice = await billingService.resolveActivePlanPrice(
-        payment.planKey,
-        payment.cycle,
-        payment.intervalCount || 1
-    );
-    return Number(planPrice?.amount) || 0;
+/**
+ * Price for one billing period: the gym's own price when paying for its own type,
+ * then the type's price, then a legacy plan price.
+ */
+async function resolvePeriodPrice(tenant, typeKey, periodMonths) {
+    const ownType = tenant.tenantTypeId?.key ? tenant.tenantTypeId : null;
+    const tenantType = ownType?.key === typeKey
+        ? ownType
+        : await TenantType.findOne({ key: typeKey, isActive: true });
+    if (!tenantType) {
+        const yearly = periodMonths % 12 === 0;
+        const planPrice = await billingService.resolveActivePlanPrice(
+            typeKey,
+            yearly ? "yearly" : "monthly",
+            yearly ? periodMonths / 12 : periodMonths
+        );
+        return Number(planPrice?.amount) || 0;
+    }
+    const override = tenant.billing?.priceOverride?.amount;
+    if ((!ownType || ownType === tenantType) && override != null && Number.isFinite(Number(override))) {
+        return Number(override);
+    }
+    return Number(TenantType.resolveTypePrice(tenantType, periodMonths)?.amount) || 0;
 }
 
 async function loadGracePeriodDays() {
@@ -127,11 +146,18 @@ async function confirmPayment(req, res) {
                 return res.status(400).json({ message: "Mandatory 'reason' required to confirm payment" });
             }
 
-            const payment = await ManualPayment.findById(id).populate("tenantId");
+            const payment = await ManualPayment.findById(id)
+                .populate({ path: "tenantId", populate: { path: "tenantTypeId" } });
             if (!payment) return res.status(404).json({ message: "Payment submission not found" });
 
             if (payment.status === "confirmed") {
                 return res.status(400).json({ message: "Payment has already been confirmed" });
+            }
+            if (payment.status === "rejected") {
+                return res.status(409).json({
+                    code: "PAYMENT_NOT_PENDING",
+                    message: "This payment was rejected. Record a new one instead.",
+                });
             }
 
             const tenant = payment.tenantId;
@@ -152,13 +178,16 @@ async function confirmPayment(req, res) {
             if (req.body?.percentOfPlan != null) payment.percentOfPlan = Number(req.body.percentOfPlan);
             if (req.body?.appliedToward) payment.appliedToward = req.body.appliedToward;
 
+            // Money for a cancelled gym brings it back instead of leaving it hidden.
+            if (tenant.isSoftDeleted) undoCancellation(tenant);
+
             let billingEvent;
             let depositResult = null;
             let periodActivated = false;
             const gracePeriodDays = await loadGracePeriodDays();
 
             if (paymentKind === "deposit") {
-                const planPriceAmount = await resolvePlanPriceAmount(payment);
+                const planPriceAmount = await resolvePeriodPrice(tenant, payment.planKey, months);
                 depositResult = platformDeposit.applyDepositPayment(tenant, {
                     amount: payment.amount,
                     percent: payment.percentOfPlan,
@@ -369,9 +398,7 @@ async function recordManualPayment(req, res) {
                 });
             }
 
-            const { resolvePeriodMonths, resolveAmountDue } = require("../models/Tenant");
-            const TenantType = require("../models/TenantType");
-            const { resolveTypePrice } = require("../models/TenantType");
+            const { resolvePeriodMonths } = require("../models/Tenant");
 
             let periodMonths = Number(rawPeriodMonths);
             if (![3, 6, 12].includes(periodMonths)) {
@@ -382,44 +409,7 @@ async function recordManualPayment(req, res) {
                 else periodMonths = resolvePeriodMonths(tenant);
             }
 
-            const tenantType =
-                (await TenantType.findOne({ key: typeOrPlanKey, isActive: true })) ||
-                (tenant.tenantTypeId?.key === typeOrPlanKey ? tenant.tenantTypeId : null);
-
-            // Prefer per-tenant override when paying for this tenant's own type/period.
-            let planPriceAmount = 0;
-            if (tenantType) {
-                const due = resolveAmountDue(
-                    {
-                        ...tenant.toObject?.() || tenant,
-                        billing: {
-                            ...(tenant.billing?.toObject?.() || tenant.billing || {}),
-                            periodMonths,
-                        },
-                    },
-                    tenantType
-                );
-                // Only honor override when recording against the tenant's assigned type.
-                const sameType =
-                    !tenant.tenantTypeId ||
-                    String(tenant.tenantTypeId._id || tenant.tenantTypeId) === String(tenantType._id);
-                if (sameType && due.source === "override") {
-                    planPriceAmount = due.amount;
-                } else {
-                    const template = resolveTypePrice(tenantType, periodMonths);
-                    planPriceAmount = Number(template?.amount) || 0;
-                }
-            } else {
-                // Legacy PlanPrice fallback during rollout.
-                const intervalCount = periodMonths === 12 ? 1 : periodMonths;
-                const legacyCycle = periodMonths === 12 ? "yearly" : "monthly";
-                const planPriceDoc = await billingService.resolveActivePlanPrice(
-                    typeOrPlanKey,
-                    legacyCycle,
-                    intervalCount
-                );
-                planPriceAmount = Number(planPriceDoc.amount) || 0;
-            }
+            const planPriceAmount = await resolvePeriodPrice(tenant, typeOrPlanKey, periodMonths);
 
             const planKey = typeOrPlanKey;
             const intervalCount = periodMonths === 12 ? 1 : periodMonths;
@@ -610,7 +600,7 @@ async function processRefund(req, res) {
                 return res.status(400).json({ message: "Refund amount must be a number greater than zero" });
             }
 
-            const tenant = await Tenant.findById(tenantId).populate("planId");
+            const tenant = await populateEntitlement(Tenant.findById(tenantId));
             if (!tenant) return res.status(404).json({ message: "Tenant not found" });
 
             // Never refund more than the gym actually paid, minus what was already refunded.
@@ -645,7 +635,7 @@ async function processRefund(req, res) {
             const billingEvent = await BillingEvent.create({
                 tenantId: tenant._id,
                 type: "refund",
-                planKey: tenant.planId?.key || "basic",
+                planKey: (entitlementFromTenant(tenant) || tenant.planId)?.key || "basic",
                 cycle: tenant.billing?.cycle || "monthly",
                 amount: refundAmount,
                 currency: BILLING_CURRENCY,
@@ -653,6 +643,11 @@ async function processRefund(req, res) {
                 actorType: "PlatformAdmin",
                 meta: { reason, refundedBy: req.platformUser.email },
             });
+            // Money given back can no longer count toward an open deposit.
+            if (platformDeposit.remainingDue(tenant) > 0) {
+                platformDeposit.rebaseOpenDeposit(tenant, { maxPaid: refundable - refundAmount });
+                await tenant.save();
+            }
 
             await AuditLog.create({
                 tenantId: tenant._id,
@@ -683,60 +678,78 @@ async function issueManualGrant(req, res) {
                 durationMonths = 1,
                 reason,
             } = req.body;
-            if (!tenantId || !planKey || !reason || !reason.trim()) {
-                return res.status(400).json({ message: "tenantId, planKey, and mandatory 'reason' are required" });
+            if (!tenantId || !reason || !reason.trim()) {
+                return res.status(400).json({ message: "tenantId and mandatory 'reason' are required" });
+            }
+            const months = Number(durationMonths);
+            if (!Number.isInteger(months) || months < 1 || months > 60) {
+                return res.status(400).json({ message: "durationMonths must be a whole number from 1 to 60" });
             }
 
-            const tenant = await Tenant.findById(tenantId);
+            const tenant = await populateEntitlement(Tenant.findById(tenantId));
             if (!tenant) return res.status(404).json({ message: "Tenant not found" });
 
-            const plan = await Plan.findOne({ key: planKey });
-            if (!plan) return res.status(400).json({ message: "Plan not found" });
-
-            if (cycle === "lifetime") {
+            if (cycle === "lifetime" || tenant.billing?.cycle === "lifetime") {
                 return res.status(400).json({
                     code: "LIFETIME_DISABLED",
-                    message: "Lifetime subscriptions are no longer available",
+                    message: tenant.billing?.cycle === "lifetime"
+                        ? "This gym already has a lifetime license"
+                        : "Lifetime subscriptions are no longer available",
                 });
             }
 
-            const intervalCount = billingService.normalizeIntervalCount(
-                rawIntervalCount != null ? rawIntervalCount : durationMonths
-            );
-
-            const { overages } = await assessLimitChange(tenant, { plan });
-            if (overages.length && req.body.force !== true) {
-                return res.status(409).json(overLimitResponse(overages, plan.name));
+            // A gym with a type keeps its type and billing period; the grant only adds free time.
+            let plan = tenant.tenantTypeId || null;
+            let overages = [];
+            if (plan) {
+                if (planKey && planKey !== plan.key) {
+                    return res.status(400).json({ message: `This gym's type is ${plan.name}. Change its type first.` });
+                }
+            } else {
+                plan = await Plan.findOne({ key: planKey });
+                if (!plan) return res.status(400).json({ message: "Plan not found" });
+                ({ overages } = await assessLimitChange(tenant, { plan }));
+                if (overages.length && req.body.force !== true) {
+                    return res.status(409).json(overLimitResponse(overages, plan.name));
+                }
+                tenant.planId = plan._id;
+                tenant.billing.cycle = cycle;
+                tenant.billing.intervalCount = billingService.normalizeIntervalCount(
+                    rawIntervalCount != null ? rawIntervalCount : months
+                );
             }
 
-            // Recurring complementary grant
+            // Free time is added after any period the gym already has.
             const now = new Date();
+            const from = tenant.currentPeriodEnd > now ? tenant.currentPeriodEnd : now;
             tenant.status = "active";
-            tenant.planId = plan._id;
-            tenant.billing.cycle = cycle;
-            tenant.billing.intervalCount = intervalCount;
-            tenant.currentPeriodEnd = new Date(now.getTime() + Number(durationMonths) * 30 * 24 * 60 * 60 * 1000);
+            tenant.currentPeriodEnd = new Date(from.getTime() + months * 30 * 24 * 60 * 60 * 1000);
+            clearDunning(tenant);
+            if (tenant.isSoftDeleted) undoCancellation(tenant);
             await tenant.save();
 
             const billingEvent = await BillingEvent.create({
                 tenantId: tenant._id,
                 type: "manual_grant",
                 planKey: plan.key,
-                cycle,
-                intervalCount,
+                cycle: tenant.billing.cycle,
+                intervalCount: tenant.billing.intervalCount || 1,
                 amount: 0,
                 currency: BILLING_CURRENCY,
                 actorId: req.platformUser.id,
                 actorType: "PlatformAdmin",
                 meta: {
                     reason,
-                    durationMonths,
+                    durationMonths: months,
                     grantedBy: req.platformUser.email,
                     ...(overages.length ? { overLimits: overages } : {}),
                 },
             });
 
-            res.json({ message: "Complimentary grant issued successfully", tenant, billingEvent });
+            res.json({ message: "Complimentary grant issued successfully",
+                tenant: { id: tenant._id, name: tenant.name, status: tenant.status, currentPeriodEnd: tenant.currentPeriodEnd },
+                billingEvent,
+            });
         } catch (err) {
             res.status(500).json({ message: "Server error", error: err.message });
         }

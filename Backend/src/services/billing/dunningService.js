@@ -40,6 +40,14 @@ function clearDunning(tenant) {
     return tenant;
 }
 
+/** A cancelled gym that is used again must leave the hidden, scheduled-for-deletion state. */
+function undoCancellation(tenant) {
+    tenant.isSoftDeleted = false;
+    tenant.softDeletedAt = null;
+    tenant.purgeScheduledAt = null;
+    return tenant;
+}
+
 function refreshTenantCaches(tenantId) {
     invalidateTenantCache(tenantId, "tenant");
     invalidateAuthContext({ tenantId: String(tenantId) });
@@ -174,4 +182,4 @@ async function runDunning(now = new Date()) {
     return summary;
 }
 
-module.exports = { runDunning, applyPastDue, clearDunning, daysSince, graceEnd, refreshTenantCaches, markOverdueDeposits };
+module.exports = { runDunning, applyPastDue, clearDunning, undoCancellation, daysSince, graceEnd, refreshTenantCaches, markOverdueDeposits };

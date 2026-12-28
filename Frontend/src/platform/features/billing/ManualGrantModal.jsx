@@ -7,8 +7,7 @@ import {
   Callout,
   platformToast,
 } from "../../ui";
-import { apiIssueManualGrant, apiGetTenants, apiGetPlans } from "../../lib/api/endpoints";
-import { sendWithOverLimitConfirm } from "../../lib/overLimit";
+import { apiIssueManualGrant, apiGetTenants } from "../../lib/api/endpoints";
 import { useQuery } from "@tanstack/react-query";
 
 export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
@@ -16,8 +15,6 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
   const [error, setError] = useState(null);
 
   const [tenantId, setTenantId] = useState("");
-  const [planKey, setPlanKey] = useState("basic");
-  const [cycle, setCycle] = useState("monthly");
   const [durationMonths, setDurationMonths] = useState(1);
   const [reason, setReason] = useState("");
 
@@ -27,36 +24,14 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
     enabled: open,
   });
 
-  const { data: plansData } = useQuery({
-    queryKey: ["platform", "plans-select"],
-    queryFn: () => apiGetPlans().then((r) => r.data || []),
-    enabled: open,
-  });
-
   const tenants = useMemo(() => tenantsData || [], [tenantsData]);
-  const plans = useMemo(
-    () => (Array.isArray(plansData) ? plansData : []),
-    [plansData],
-  );
-
   useEffect(() => {
     if (!open) return;
     setTenantId("");
-    setCycle("monthly");
     setDurationMonths(1);
     setReason("");
     setError(null);
-    setPlanKey(plans[0]?.key || "basic");
-    // Reset only when the dialog opens. A later plan-list load is handled below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  useEffect(() => {
-    if (!plans.length) return;
-    if (!plans.some((plan) => plan.key === planKey)) {
-      setPlanKey(plans[0].key);
-    }
-  }, [plans, planKey]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -64,16 +39,12 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
       setError("Please select a target gym subscriber");
       return;
     }
-    if (!planKey) {
-      setError("Please select a target plan");
-      return;
-    }
     if (!reason || reason.trim().length < 5) {
       setError("A documented audit reason (at least 5 chars) is mandatory");
       return;
     }
-    if (!Number.isInteger(Number(durationMonths)) || Number(durationMonths) < 1) {
-      setError("Duration in months must be a whole number of at least 1");
+    if (!Number.isInteger(Number(durationMonths)) || Number(durationMonths) < 1 || Number(durationMonths) > 60) {
+      setError("Duration must be a whole number of months from 1 to 60");
       return;
     }
 
@@ -81,18 +52,12 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
     setError(null);
 
     try {
-      const grant = {
+      await apiIssueManualGrant({
         tenantId,
-        planKey,
-        cycle,
-        intervalCount: Number(durationMonths),
+        planKey: tenants.find((t) => t.id === tenantId)?.plan?.key,
         durationMonths: Number(durationMonths),
         reason: reason.trim(),
-      };
-      const applied = await sendWithOverLimitConfirm((force) =>
-        apiIssueManualGrant(force ? { ...grant, force: true } : grant)
-      );
-      if (!applied) return;
+      });
 
       platformToast.success("Complimentary subscription grant activated");
       onGranted?.();
@@ -120,7 +85,7 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
       isOpen={open}
       onClose={() => onOpenChange(false)}
       title="Issue Manual Complimentary Grant"
-      description="Bestow subscription access to a gym without requiring commercial payment processing."
+      description="Adds free months after the gym's current period. Its type, price, and billing period stay the same."
       footer={footer}
       size="md"
     >
@@ -138,40 +103,11 @@ export default function ManualGrantModal({ open, onOpenChange, onGranted }) {
           >
             <option value="">Select gym subscriber...</option>
             {tenants.map((t) => (
-              <option key={t._id} value={t._id}>
+              <option key={t.id} value={t.id}>
                 {t.name} ({t.slug})
               </option>
             ))}
           </Select>
-        </div>
-
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--platform-text-muted)] mb-1.5">
-              Target Plan <span className="text-[var(--platform-danger)]">*</span>
-            </label>
-            <Select
-              value={planKey}
-              onChange={(e) => setPlanKey(e.target.value)}
-              required
-            >
-              {plans.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {p.name} ({p.key})
-                </option>
-              ))}
-            </Select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--platform-text-muted)] mb-1.5">
-              Duration Unit
-            </label>
-            <Select value={cycle} onChange={(e) => setCycle(e.target.value)}>
-              <option value="monthly">Months</option>
-              <option value="yearly">Years</option>
-            </Select>
-          </div>
         </div>
 
         <div>

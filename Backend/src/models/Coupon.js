@@ -19,6 +19,10 @@ const couponSchema = new mongoose.Schema(
             type: Number,
             required: true,
             min: 0,
+            validate: {
+                validator(value) { return this.type !== "percentage" || value <= 100; },
+                message: "A percentage discount can't be more than 100",
+            },
         },
         currency: {
             type: String,

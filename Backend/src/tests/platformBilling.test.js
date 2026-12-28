@@ -5,6 +5,7 @@ import Invoice from "../models/Invoice";
 import BillingEvent from "../models/BillingEvent";
 import Tenant from "../models/Tenant";
 import Plan from "../models/Plan";
+import TenantType from "../models/TenantType";
 import PlatformCounter from "../models/PlatformCounter";
 import PlatformSetting from "../models/PlatformSetting";
 import AuditLog from "../models/AuditLog";
@@ -29,6 +30,7 @@ describe("Phase 4: Billing & Payments Operations", () => {
         vi.restoreAllMocks();
         vi.spyOn(PlatformSetting, "findOne").mockResolvedValue(null);
         vi.spyOn(AuditLog, "create").mockResolvedValue({});
+        vi.spyOn(TenantType, "findOne").mockResolvedValue(null); // legacy plan gyms
     });
 
     describe("Sequential Atomic Invoice Numbers", () => {
@@ -440,6 +442,29 @@ describe("Phase 4: Billing & Payments Operations", () => {
                 })
             );
         });
+    });
+
+    it("adds a grant after the time a gym already paid for", async () => {
+        const DAY = 24 * 60 * 60 * 1000;
+        const paidUntil = new Date(Date.now() + 200 * DAY);
+        const tenant = {
+            _id: new mongoose.Types.ObjectId(),
+            status: "active",
+            tenantTypeId: { key: "gym", name: "Gym", features: [] },
+            billing: { cycle: "monthly", intervalCount: 6, periodMonths: 6 },
+            currentPeriodEnd: paidUntil,
+            save: vi.fn().mockResolvedValue(true),
+        };
+        vi.spyOn(Tenant, "findById").mockResolvedValue(tenant);
+        vi.spyOn(BillingEvent, "create").mockResolvedValue({});
+
+        await issueManualGrant(
+            { body: { tenantId: String(tenant._id), durationMonths: 1, reason: "Goodwill month" }, platformUser: adminUser },
+            { json: vi.fn(), status: vi.fn().mockReturnThis() }
+        );
+
+        expect(tenant.currentPeriodEnd.getTime()).toBe(paidUntil.getTime() + 30 * DAY);
+        expect(tenant.billing.periodMonths).toBe(6);
     });
 
     describe("Financial Ledger CSV Export", () => {
