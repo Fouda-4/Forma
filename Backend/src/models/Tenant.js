@@ -693,6 +693,21 @@ try {
 } catch (_) {
     module.exports = mongoose.model("Tenant", tenantSchema);
 }
+/** Gym settings without the stored credentials, safe to send to a browser or a file. */
+function settingsWithoutSecrets(settings) {
+    if (!settings) return settings;
+    const plain = JSON.parse(JSON.stringify(settings));
+    const online = plain.memberApp?.payments?.online;
+    if (plain.whatsapp) delete plain.whatsapp.accessToken;
+    if (online?.paymob) {
+        delete online.paymob.secretKey;
+        delete online.paymob.hmacSecret;
+    }
+    if (online?.geidea) delete online.geidea.apiPassword;
+    return plain;
+}
+
+module.exports.settingsWithoutSecrets = settingsWithoutSecrets;
 module.exports.getEffectiveFeatures = getEffectiveFeatures;
 module.exports.getEffectiveRoles = getEffectiveRoles;
 module.exports.getEffectiveLimits = getEffectiveLimits;

@@ -14,7 +14,7 @@ import {
 import {
   apiCreateAnnouncement,
   apiUpdateAnnouncement,
-  apiGetPlans,
+  apiGetTenantTypes,
   apiGetTenants,
 } from "../../lib/api/endpoints";
 
@@ -89,10 +89,10 @@ export default function CreateAnnouncementModal({
     }
   }, [announcementToEdit, open]);
 
-  const { data: plans = [] } = useQuery({
-    queryKey: ["platform", "plans"],
+  const { data: types = [] } = useQuery({
+    queryKey: ["platform", "tenant-types"],
     enabled: open && targetType === "plan",
-    queryFn: () => apiGetPlans().then((response) => response.data || []),
+    queryFn: () => apiGetTenantTypes().then((response) => response.data),
   });
 
   const { data: tenants = [] } = useQuery({
@@ -150,7 +150,7 @@ export default function CreateAnnouncementModal({
       return;
     }
     if (targetType === "plan" && selectedPlanKeys.length === 0) {
-      setError("Select at least one plan for a plan-targeted broadcast");
+      setError("Select at least one gym type");
       return;
     }
     if (targetType === "tenant" && selectedTenantIds.length === 0) {
@@ -172,7 +172,7 @@ export default function CreateAnnouncementModal({
         targetRoles: selectedRoles,
       },
       startDate: startDate ? new Date(startDate).toISOString() : new Date().toISOString(),
-      endDate: endDate ? new Date(endDate).toISOString() : null,
+      endDate: endDate ? new Date(`${endDate}T23:59:59`).toISOString() : null,
       isActive,
     };
 
@@ -260,7 +260,7 @@ export default function CreateAnnouncementModal({
             </label>
             <Select value={targetType} onChange={(e) => setTargetType(e.target.value)}>
               <option value="all">All Gym Subscribers</option>
-              <option value="plan">Specific Plans</option>
+              <option value="plan">Specific Gym Types</option>
               <option value="tenant">Specific Gyms</option>
             </Select>
           </div>
@@ -269,10 +269,10 @@ export default function CreateAnnouncementModal({
         {targetType === "plan" && (
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--platform-text-muted)]">
-              Plans <span className="text-[var(--platform-danger)]">*</span>
+              Gym types <span className="text-[var(--platform-danger)]">*</span>
             </label>
             <div className="flex flex-wrap gap-2 p-2.5 rounded-lg border border-[var(--platform-border-subtle)] bg-[var(--platform-canvas)]">
-              {(Array.isArray(plans) ? plans : []).map((plan) => (
+              {types.map((plan) => (
                 <label key={plan.key} className="flex items-center gap-1.5 text-xs cursor-pointer">
                   <Checkbox
                     checked={selectedPlanKeys.includes(plan.key)}
@@ -292,10 +292,10 @@ export default function CreateAnnouncementModal({
             </label>
             <div className="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-lg border border-[var(--platform-border-subtle)] bg-[var(--platform-canvas)]">
               {tenants.map((tenant) => (
-                <label key={tenant._id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                <label key={tenant.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
                   <Checkbox
-                    checked={selectedTenantIds.includes(String(tenant._id))}
-                    onCheckedChange={() => toggleTenant(String(tenant._id))}
+                    checked={selectedTenantIds.includes(String(tenant.id))}
+                    onCheckedChange={() => toggleTenant(String(tenant.id))}
                   />
                   <span>{tenant.name}</span>
                   <span className="text-[var(--platform-text-muted)]">/{tenant.slug}</span>

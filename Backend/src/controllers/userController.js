@@ -2212,6 +2212,9 @@ const suspendStaffUser = async (req, res) => {
         if (!suspendedUntil || Number.isNaN(until.getTime())) {
             return res.status(400).json({ message: "Suspension end date is required" });
         }
+        if (until <= new Date()) {
+            return res.status(400).json({ message: "Suspension end date must be in the future" });
+        }
 
         const target = await User.findById(req.params.id);
         if (!target) return res.status(404).json({ message: "User not found" });

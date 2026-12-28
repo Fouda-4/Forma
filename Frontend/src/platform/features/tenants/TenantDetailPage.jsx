@@ -466,7 +466,7 @@ export default function TenantDetailPage() {
 
       startImpersonation(
         {
-          tenant: res.data.session?.tenant || { id: tenant._id, name: tenant.name, slug: tenant.slug },
+          tenant: res.data.session?.tenant || { id: tenant.id, name: tenant.name, slug: tenant.slug },
           user: res.data.session?.user,
           mode: res.data.session?.mode || "read_only",
           expiresAt: res.data.session?.expiresAt,
@@ -687,7 +687,7 @@ export default function TenantDetailPage() {
                 ...(canLifecycle
                   ? [
                       ...(canWrite ? [{ divider: true }] : []),
-                      {
+                      ...(tenant.status === "active" ? [] : [{
                         label: "Extend trial",
                         icon: Clock,
                         onClick: () =>
@@ -698,7 +698,7 @@ export default function TenantDetailPage() {
                               "Adds the chosen number of days to the current trial end (or from today if the trial already ended) and sets status to trial.",
                             days: 7,
                           }),
-                      },
+                      }]),
                       ...(!isLifetime &&
                       (tenant.status === "active" || tenant.status === "trial")
                         ? [

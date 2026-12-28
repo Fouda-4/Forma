@@ -1,21 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import mongoose from "mongoose";
+import CrossTenantStaffRequest from "../models/CrossTenantStaffRequest";
+import { tenantOwnedModels } from "../services/tenantPurge";
 import jwt from "jsonwebtoken";
 import Tenant from "../models/Tenant";
 import User from "../models/User";
 import Member from "../models/Member";
 import Package from "../models/Package";
-import WhatsAppTemplate from "../models/WhatsAppTemplate";
 import TenantNote from "../models/TenantNote";
-import CoachRepRequest from "../models/CoachRepRequest";
-import SalesRepRequest from "../models/SalesRepRequest";
-import Lead from "../models/Lead";
-import PackageExceptionRequest from "../models/PackageExceptionRequest";
-import ProfileView from "../models/ProfileView";
-import ContractSignature from "../models/ContractSignature";
-import DailyHealth from "../models/DailyHealth";
 import BillingEvent from "../models/BillingEvent";
 import AuditLog from "../models/AuditLog";
+import ManualPayment from "../models/ManualPayment";
 import storageService from "../services/storageService";
 import {
     createImpersonationSession,
@@ -383,18 +378,24 @@ describe("Phase 6: Support, Impersonation & Operations Tools", () => {
             };
 
             vi.spyOn(Tenant, "findById").mockResolvedValue(mockTenant);
-            vi.spyOn(Member, "deleteMany").mockResolvedValue({ deletedCount: 15 });
-            vi.spyOn(User, "deleteMany").mockResolvedValue({ deletedCount: 2 });
-            vi.spyOn(Package, "deleteMany").mockResolvedValue({ deletedCount: 3 });
-            vi.spyOn(WhatsAppTemplate, "deleteMany").mockResolvedValue({ deletedCount: 1 });
-            vi.spyOn(TenantNote, "deleteMany").mockResolvedValue({ deletedCount: 1 });
-            vi.spyOn(CoachRepRequest, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(SalesRepRequest, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(Lead, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(PackageExceptionRequest, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(ProfileView, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(ContractSignature, "deleteMany").mockResolvedValue({ deletedCount: 0 });
-            vi.spyOn(DailyHealth, "deleteMany").mockResolvedValue({ deletedCount: 0 });
+            const rejectPending = vi.spyOn(ManualPayment, "updateMany").mockResolvedValue({});
+            const otherGym = new mongoose.Types.ObjectId();
+            const onlyHere = { _id: new mongoose.Types.ObjectId(), tenantId, role: "Coach", memberships: [{ tenantId, role: "Coach", status: "active" }], save: vi.fn() };
+            const twoGyms = {
+                _id: new mongoose.Types.ObjectId(),
+                tenantId,
+                role: "Coach",
+                memberships: [
+                    { tenantId, role: "Coach", status: "active" },
+                    { tenantId: otherGym, role: "Sales", status: "active" },
+                ],
+                save: vi.fn().mockResolvedValue(true),
+            };
+            vi.spyOn(User, "find").mockResolvedValue([onlyHere, twoGyms]);
+            vi.spyOn(Tenant, "find").mockReturnValue({ select: () => ({ lean: async () => [{ _id: otherGym }] }) });
+            const owned = tenantOwnedModels();
+            owned.forEach((model) => vi.spyOn(model, "deleteMany").mockResolvedValue({ deletedCount: 1 }));
+            vi.spyOn(CrossTenantStaffRequest, "deleteMany").mockResolvedValue({ deletedCount: 0 });
             vi.spyOn(Tenant, "findByIdAndDelete").mockResolvedValue(mockTenant);
             vi.spyOn(storageService, "deleteTenantStorage").mockResolvedValue();
 
@@ -413,11 +414,17 @@ describe("Phase 6: Support, Impersonation & Operations Tools", () => {
 
             await purgeTenant(req, res);
 
-            expect(Member.deleteMany).toHaveBeenCalledWith({ tenantId });
-            expect(User.deleteMany).toHaveBeenCalledWith({ tenantId });
-            expect(ContractSignature.deleteMany).toHaveBeenCalledWith({ tenantId });
-            expect(DailyHealth.deleteMany).toHaveBeenCalledWith({ tenantId });
+            owned.filter((model) => model.modelName !== "User").forEach((model) => {
+                expect(model.deleteMany).toHaveBeenCalledWith({ tenantId });
+            });
+            // Someone who also works at another gym keeps their account and moves home there.
+            expect(User.deleteMany).toHaveBeenCalledWith({ _id: { $in: [onlyHere._id] } });
+            expect(twoGyms.save).toHaveBeenCalled();
+            expect(twoGyms.memberships).toHaveLength(1);
+            expect(String(twoGyms.tenantId)).toBe(String(otherGym));
+            expect(twoGyms.role).toBe("Sales");
             expect(Tenant.findByIdAndDelete).toHaveBeenCalledWith(tenantId);
+            expect(rejectPending.mock.calls[0][0]).toEqual({ tenantId, status: "pending" });
 
             // Tombstone audit must have tenantId = null so it survives
             expect(AuditLog.create).toHaveBeenCalledWith(

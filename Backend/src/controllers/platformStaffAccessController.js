@@ -636,15 +636,24 @@ const deleteTenantStaff = async (req, res) => {
             });
         }
 
+        const { removeMembership, resolveMembership } = require("../utils/staffMembership");
         const snapshot = {
             _id: user._id,
             name: user.name,
             email: user.email,
-            role: user.role,
+            role: resolveMembership(user, tenant._id)?.role || user.role,
         };
 
+        let accountKept = false;
         await runAsPlatform(async () => {
-            await User.deleteOne({ _id: user._id, tenantId: tenant._id });
+            // Someone who also works at another gym only leaves this one.
+            accountKept = await removeMembership(user, tenant._id);
+            if (accountKept) {
+                passwordUtils.bumpTokenVersion(user);
+                await user.save();
+            } else {
+                await User.deleteOne({ _id: user._id, tenantId: user.tenantId });
+            }
             await AuditLog.create({
                 tenantId: tenant._id,
                 action: "platform_staff_deleted",
@@ -656,18 +665,20 @@ const deleteTenantStaff = async (req, res) => {
                     name: snapshot.name,
                     email: snapshot.email,
                     role: snapshot.role,
+                    accountKept,
                     actorEmail: req.platformUser.email,
                 },
             });
         }, { reason: "platform delete tenant staff" });
         invalidateAuthContext({ userId: user._id, tenantId: tenant._id });
-        await passwordSetup.revokeUnusedTokens(user._id);
+        if (!accountKept) await passwordSetup.revokeUnusedTokens(user._id);
 
         const staffCount = await User.collection.countDocuments({ tenantId: tenant._id });
         const quota = staffQuotaSnapshot(tenant, staffCount);
 
         res.json({
-            message: "Staff deleted",
+            message: accountKept ? "Staff removed from this gym. Their other gym is unchanged." : "Staff deleted",
+            accountKept,
             overStaffQuota: quota.overStaffQuota,
             staffQuotaWarning: quota.staffQuotaWarning,
             staffQuota: { current: quota.current, max: quota.max },
@@ -697,14 +708,16 @@ const updateTenantStaffAccess = async (req, res) => {
 
         const actor = platformActor(req);
         const context = accessContextFor(tenant);
-        const diff = diffConfirmedFeatures(actor, user, features, context);
+        // The person's role in this gym, which differs from User.role when home is another gym.
+        const { resolveMembership, withMembershipContext } = require("../utils/staffMembership");
+        const inThisGym = () => withMembershipContext(user, tenant._id) || user;
+        const diff = diffConfirmedFeatures(actor, inThisGym(), features, context);
         if (diff.error) return res.status(400).json({ message: diff.error });
 
         user.featureAccess = { grants: diff.grants, revokes: diff.revokes };
         if (typeof user.markModified === "function") user.markModified("featureAccess");
         syncLegacyFields(user);
 
-        const { resolveMembership } = require("../utils/staffMembership");
         const membershipRole = resolveMembership(user, tenant._id)?.role || user.role;
         await runAsPlatform(async () => {
             await user.save();
@@ -728,7 +741,7 @@ const updateTenantStaffAccess = async (req, res) => {
         res.json({
             message: "Access updated",
             user: serializeStaff(user, tenant.ownerUserId, tenant._id),
-            groups: groupFeaturesFor(actor, user, context),
+            groups: groupFeaturesFor(actor, inThisGym(), context),
         });
     } catch (error) {
         logger.error("platform", "updateTenantStaffAccess failed", { error: error.message });
@@ -906,6 +919,9 @@ const suspendTenantStaff = async (req, res) => {
         const until = new Date(suspendedUntil);
         if (!suspendedUntil || Number.isNaN(until.getTime())) {
             return res.status(400).json({ message: "Suspension end date is required" });
+        }
+        if (until <= new Date()) {
+            return res.status(400).json({ message: "Suspension end date must be in the future" });
         }
 
         const tenant = await findTenant(req.params.id);

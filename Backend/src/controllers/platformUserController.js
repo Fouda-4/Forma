@@ -5,6 +5,8 @@ const { assertEmailAvailable, replyIfConflict } = require("../utils/identityUniq
 const { parsePagination, buildPagination } = require("../utils/pagination");
 const { escapeRegex } = require("../utils/username");
 
+const PLATFORM_ROLES = ["super_admin", "billing", "support", "analyst"];
+
 /**
  * List all Platform Users with Server-Side Pagination, Filtering and Search
  * GET /api/platform/users
@@ -51,7 +53,7 @@ async function createPlatformUser(req, res) {
             return res.status(400).json({ message: "Name, email, password, and role are required" });
         }
 
-        if (!["super_admin", "billing", "support", "analyst"].includes(role)) {
+        if (!PLATFORM_ROLES.includes(role)) {
             return res.status(400).json({ message: "Invalid platform role specified" });
         }
 
@@ -113,6 +115,13 @@ async function updatePlatformUser(req, res) {
 
         if (!reason || !reason.trim()) {
             return res.status(400).json({ message: "Mandatory 'reason' field is required for platform user modifications" });
+        }
+
+        if (role && !PLATFORM_ROLES.includes(role)) {
+            return res.status(400).json({ message: "Invalid platform role specified" });
+        }
+        if (status && !["active", "disabled"].includes(status)) {
+            return res.status(400).json({ message: "Invalid status specified" });
         }
 
         const user = await PlatformUser.findById(id);
@@ -183,7 +192,7 @@ async function deletePlatformUser(req, res) {
         const user = await PlatformUser.findById(id);
         if (!user) return res.status(404).json({ message: "Platform user not found" });
 
-        if (user.role === "super_admin") {
+        if (user.role === "super_admin" && user.status === "active") {
             const superAdminCount = await PlatformUser.countDocuments({
                 role: "super_admin",
                 status: "active",

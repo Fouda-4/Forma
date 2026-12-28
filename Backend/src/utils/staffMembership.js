@@ -233,6 +233,35 @@ function upsertMembership(user, fields) {
 }
 
 /**
+ * Take a person off one gym while another gym still has them. Their home gym moves
+ * to a remaining one when needed. Returns false when no gym is left, so the caller
+ * should delete the account instead. Mutates the document (does not save).
+ */
+async function removeMembership(user, tenantId) {
+    ensureHomeMembership(user);
+    const tid = String(tenantId);
+    const others = listMemberships(user).map(plainMembership).filter((m) => m && String(m.tenantId) !== tid);
+    if (!others.some((m) => m.status === "active")) return false;
+
+    // A gym that was permanently deleted earlier may still be listed on the person.
+    const Tenant = require("../models/Tenant");
+    const existing = await Tenant.find({ _id: { $in: others.map((m) => m.tenantId) } }).select("_id").lean();
+    const live = new Set(existing.map((t) => String(t._id)));
+    const kept = others.filter((m) => live.has(String(m.tenantId)));
+    const home = kept.find((m) => m.status === "active" && String(m.tenantId) === String(user.tenantId))
+        || kept.find((m) => m.status === "active");
+    if (!home) return false;
+
+    user.memberships = kept;
+    user.tenantId = home.tenantId;
+    user.role = home.role;
+    user.canAccessAllLocations = home.canAccessAllLocations;
+    user.allowedLocationIds = home.allowedLocationIds;
+    if (typeof user.markModified === "function") user.markModified("memberships");
+    return true;
+}
+
+/**
  * Change a staff member's role for one gym without wiping location grants.
  * Keeps User.role in sync for home/legacy users. Mutates; does not save.
  */
@@ -343,6 +372,7 @@ module.exports = {
     ensureHomeMembership,
     upsertMembership,
     setStaffRoleInTenant,
+    removeMembership,
     repairSingleTenantRoleDrift,
     transferHomeTenant,
 };

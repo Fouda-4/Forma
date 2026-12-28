@@ -336,7 +336,7 @@ export default function TenantsListPage() {
             ...(canLifecycle
               ? [
                   { divider: true },
-                  {
+                  ...(t.status === "active" ? [] : [{
                     label: "Extend Trial (+7 Days)",
                     icon: Clock,
                     onClick: () =>
@@ -345,9 +345,9 @@ export default function TenantsListPage() {
                         tenant: t,
                         action: "extend_trial",
                         title: `Extend Trial for ${t.name}`,
-                        impactSummary: "Adds 7 days to the current trial period and keeps tenant active.",
+                        impactSummary: "Adds 7 days to the current trial period and sets the gym's status to trial.",
                       }),
-                  },
+                  }]),
                   ...(t.status === "active"
                     ? [
                         {

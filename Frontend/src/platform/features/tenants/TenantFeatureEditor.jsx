@@ -80,12 +80,16 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
   }
 
   const currentPlanId = planKey(tenant.plan);
+  const hasType = Boolean(tenant.tenantType || tenant.tenantTypeId);
+  // Plans do not affect a gym that has a type, so it gets no plan columns.
   const visiblePlans = useMemo(
     () =>
-      plans.filter(
-        (plan) => plan.visibility !== "archived" || planKey(plan) === currentPlanId
-      ),
-    [plans, currentPlanId]
+      hasType
+        ? []
+        : plans.filter(
+            (plan) => plan.visibility !== "archived" || planKey(plan) === currentPlanId
+          ),
+    [plans, currentPlanId, hasType]
   );
 
   const savedPlan = visiblePlans.find((plan) => planKey(plan) === currentPlanId) || tenant.plan;
@@ -304,7 +308,7 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
         </Callout>
       )}
 
-      {!canManagePlans && (
+      {!hasType && !canManagePlans && (
         <Callout variant="neutral" className="text-xs">
           Plan columns are read-only for this account. Changing a plan requires the plans permission.
         </Callout>
@@ -321,7 +325,7 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--platform-text-muted)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            On the plan
+            {hasType ? "On the gym type" : "On the plan"}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-blue-500" />
@@ -397,7 +401,7 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
                 const removed = removeFeatures.includes(feature.key);
                 const effective = (inSavedPlan && !removed) || added;
                 const currentDraft = (draftFeatures[currentPlanId] || []).includes(feature.key);
-                const planDraftDiffers = Boolean(currentPlanId) && currentDraft !== savedPlanFeatures.has(feature.key);
+                const planDraftDiffers = !hasType && Boolean(currentPlanId) && currentDraft !== savedPlanFeatures.has(feature.key);
 
                 let gymStatus = "Not on this gym";
                 let gymAction = "Add to this gym";
@@ -408,7 +412,7 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
                   gymStatus = "Turned off for this gym";
                   gymAction = "Restore";
                 } else if (inSavedPlan) {
-                  gymStatus = usesSnapshot ? "Included by frozen snapshot" : "Included by plan";
+                  gymStatus = usesSnapshot ? "Included by frozen snapshot" : hasType ? "Included by type" : "Included by plan";
                   gymAction = "Turn off for this gym";
                 }
 
@@ -599,7 +603,7 @@ export default function TenantFeatureEditor({ tenant, onSaved }) {
                   id="gym-feature-reason"
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
-                  placeholder="Why this gym gets a feature its plan does not include"
+                  placeholder="Why this gym differs from its default features"
                   className="text-xs"
                 />
               </div>

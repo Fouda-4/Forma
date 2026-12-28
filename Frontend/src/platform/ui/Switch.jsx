@@ -8,6 +8,7 @@ export const Switch = forwardRef(function Switch(
     description,
     checked = false,
     onChange,
+    onCheckedChange,
     disabled = false,
     id,
     ...props
@@ -49,7 +50,11 @@ export const Switch = forwardRef(function Switch(
           aria-checked={checked}
           checked={checked}
           disabled={disabled}
-          onChange={(e) => !disabled && onChange?.(e.target.checked)}
+          onChange={(e) => {
+            if (disabled) return;
+            onChange?.(e.target.checked);
+            onCheckedChange?.(e.target.checked);
+          }}
           className="sr-only"
           {...props}
         />

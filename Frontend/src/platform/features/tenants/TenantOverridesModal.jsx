@@ -297,10 +297,10 @@ export default function TenantOverridesModal({
         <Tabs value={activeTab} onChange={setActiveTab}>
           <TabsList>
             <TabTrigger value="features">
-              Features Matrix ({addFeatures.length > 0 ? `+${addFeatures.length}` : ""}{removeFeatures.length > 0 ? ` -${removeFeatures.length}` : ""})
+              Features Matrix (+{addFeatures.length} −{removeFeatures.length})
             </TabTrigger>
             <TabTrigger value="roles">
-              Staff Roles ({addRoles.length > 0 ? `+${addRoles.length}` : ""}{removeRoles.length > 0 ? ` -${removeRoles.length}` : ""})
+              Staff Roles (+{addRoles.length} −{removeRoles.length})
             </TabTrigger>
             <TabTrigger value="limits">
               Capacity Limits

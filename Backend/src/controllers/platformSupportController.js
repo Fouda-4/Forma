@@ -5,22 +5,20 @@ const Member = require("../models/Member");
 const Package = require("../models/Package");
 const AuditLog = require("../models/AuditLog");
 const BillingEvent = require("../models/BillingEvent");
-const WhatsAppTemplate = require("../models/WhatsAppTemplate");
-const CoachRepRequest = require("../models/CoachRepRequest");
-const SalesRepRequest = require("../models/SalesRepRequest");
-const Lead = require("../models/Lead");
-const PackageExceptionRequest = require("../models/PackageExceptionRequest");
-const ProfileView = require("../models/ProfileView");
-const ContractSignature = require("../models/ContractSignature");
-const DailyHealth = require("../models/DailyHealth");
 const TenantNote = require("../models/TenantNote");
+const CrossTenantStaffRequest = require("../models/CrossTenantStaffRequest");
 const Announcement = require("../models/Announcement");
+const ManualPayment = require("../models/ManualPayment");
 const storageService = require("../services/storageService");
 const { runAsPlatform } = require("../context/tenantContext");
 const { parsePagination, buildPagination } = require("../utils/pagination");
 const logger = require("../utils/logger");
 const { writePlatformAudit } = require("../utils/audit");
 const { escapeRegex } = require("../utils/username");
+const { tenantOwnedModels } = require("../services/tenantPurge");
+const { staffScopeFilter, removeMembership } = require("../utils/staffMembership");
+const { bumpTokenVersion } = require("../utils/passwordUtils");
+const { invalidateAuthContext } = require("../middleware/authContextCache");
 
 // ==========================================
 // 1. Secure Audited Impersonation
@@ -190,7 +188,7 @@ async function exportTenantData(req, res) {
                     tenantSlug: tenant.slug,
                     tenantName: tenant.name,
                 },
-                tenant,
+                tenant: { ...JSON.parse(JSON.stringify(tenant)), settings: Tenant.settingsWithoutSecrets(tenant.settings) },
                 staff,
                 members,
                 packages,
@@ -235,27 +233,35 @@ async function purgeTenant(req, res) {
 
             const tenantId = tenant._id;
 
-            // Delete documents across all collections
-            const [
-                deletedMembers,
-                deletedUsers,
-                deletedPackages,
-                deletedTemplates,
-                deletedNotes,
-            ] = await Promise.all([
-                Member.deleteMany({ tenantId }),
-                User.deleteMany({ tenantId }),
-                Package.deleteMany({ tenantId }),
-                WhatsAppTemplate.deleteMany({ tenantId }),
-                TenantNote.deleteMany({ tenantId }),
-                CoachRepRequest.deleteMany({ tenantId }),
-                SalesRepRequest.deleteMany({ tenantId }),
-                Lead.deleteMany({ tenantId }),
-                PackageExceptionRequest.deleteMany({ tenantId }),
-                ProfileView.deleteMany({ tenantId }),
-                ContractSignature.deleteMany({ tenantId }),
-                DailyHealth.deleteMany({ tenantId }),
-            ]);
+            // Staff who also work at another gym keep their account and only leave this one.
+            const staff = await User.find(staffScopeFilter(tenantId));
+            const accountIds = [];
+            for (const person of staff) {
+                if (await removeMembership(person, tenantId)) {
+                    bumpTokenVersion(person);
+                    await person.save();
+                } else {
+                    accountIds.push(person._id);
+                }
+            }
+            const deletedUsers = await User.deleteMany({ _id: { $in: accountIds } });
+
+            const deletedCounts = { staff: deletedUsers.deletedCount, staffKeptAtOtherGyms: staff.length - accountIds.length };
+            const owned = tenantOwnedModels().filter((model) => model.modelName !== "User");
+            await Promise.all(owned.map(async (model) => {
+                const { deletedCount } = await model.deleteMany({ tenantId });
+                if (deletedCount) deletedCounts[model.modelName] = deletedCount;
+            }));
+            await CrossTenantStaffRequest.deleteMany({
+                status: "pending",
+                $or: [{ sourceTenantId: tenantId }, { requestingTenantId: tenantId }],
+            });
+
+            // Nobody is left to activate, so its unreviewed payments must not wait in the inbox.
+            await ManualPayment.updateMany(
+                { tenantId, status: "pending" },
+                { $set: { status: "rejected", rejectReason: "Gym was purged" } }
+            );
 
             try {
                 await storageService.deleteTenantStorage(tenantId);
@@ -265,6 +271,7 @@ async function purgeTenant(req, res) {
 
             // Delete Tenant document
             await Tenant.findByIdAndDelete(tenantId);
+            invalidateAuthContext({ tenantId });
 
             // Write permanent tombstone audit log with tenantId = null so it survives
             await writePlatformAudit({
@@ -279,18 +286,12 @@ async function purgeTenant(req, res) {
                     purgedName: tenant.name,
                     reason,
                     actorEmail: req.platformUser.email,
-                    deletedCounts: {
-                        members: deletedMembers.deletedCount,
-                        staff: deletedUsers.deletedCount,
-                        packages: deletedPackages.deletedCount,
-                        templates: deletedTemplates.deletedCount,
-                        notes: deletedNotes.deletedCount,
-                    },
+                    deletedCounts,
                 },
             });
 
             res.json({
-                message: `Tenant '${tenant.name}' (${tenant.slug}) and all related data purged permanently.`,
+                message: `Tenant '${tenant.name}' (${tenant.slug}) and its data were deleted permanently. Invoices, payments and audit records are kept.`,
                 purgedTenantSlug: tenant.slug,
             });
         });

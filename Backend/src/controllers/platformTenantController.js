@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { isDeepStrictEqual } = require("util");
 const Tenant = require("../models/Tenant");
 const Plan = require("../models/Plan");
 const TenantType = require("../models/TenantType");
@@ -14,8 +15,9 @@ const {
     getEffectiveRoles,
     resolvePeriodMonths,
     resolveAmountDue,
+    settingsWithoutSecrets,
 } = require("../models/Tenant");
-const { applyDefaultRoleAccess } = require("../utils/tenantTypeAccess");
+const { applyDefaultRoleAccess, roleAccessFromTypeDefaults } = require("../utils/tenantTypeAccess");
 const { runAsPlatform, runWithTenant } = require("../context/tenantContext");
 const storageService = require("../services/storageService");
 const { normalizeEmail, hashPassword } = require("../utils/passwordUtils");
@@ -30,12 +32,75 @@ const { SHOWCASE_PALETTE, applyShowcasePurpose } = require("../utils/showcasePal
 const { invalidateTenantCache } = require("../utils/cacheInvalidator");
 const logger = require("../utils/logger");
 const { writePlatformAudit } = require("../utils/audit");
-const { applyPastDue, clearDunning, refreshTenantCaches } = require("../services/billing/dunningService");
-const { activateBillingPeriod } = require("../services/billing/platformDepositService");
+const { applyPastDue, clearDunning, undoCancellation, refreshTenantCaches } = require("../services/billing/dunningService");
+const { activateBillingPeriod, rebaseOpenDeposit } = require("../services/billing/platformDepositService");
 const { resolveFairUseLimits } = require("../utils/fairUse");
 const { loadDunningSchedule } = require("../services/ownerMail");
 const { assessLimitChange, findOverages, overLimitResponse } = require("../services/planLimitService");
 const { isKnownFeature } = require("../config/featureRegistry");
+const Feature = require("../models/Feature");
+const { populateEntitlement, entitlementFromTenant } = require("../utils/entitlementLoader");
+const { STAFF_ROLES, staffScopeFilter, upsertMembership } = require("../utils/staffMembership");
+const { syncLegacyFields } = require("../utils/accessControl");
+const { bumpTokenVersion } = require("../utils/passwordUtils");
+const { invalidateAuthContext } = require("../middleware/authContextCache");
+
+const BULK_ACTIONS = ["extend_trial", "suspend"];
+const MAX_TRIAL_DAYS = 365;
+
+function parseTrialDays(value) {
+    const days = Number(value);
+    return Number.isInteger(days) && days >= 1 && days <= MAX_TRIAL_DAYS ? days : null;
+}
+
+/** A trial would replace the period the gym already paid for. */
+function hasPaidPeriod(tenant, now = new Date()) {
+    return tenant.status === "active" && tenant.currentPeriodEnd && new Date(tenant.currentPeriodEnd) > now;
+}
+
+function extendTrial(tenant, days) {
+    const now = new Date();
+    const from = tenant.trialEndsAt && tenant.trialEndsAt > now ? tenant.trialEndsAt : now;
+    tenant.trialEndsAt = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+    tenant.status = "trial";
+    clearDunning(tenant);
+    if (tenant.isSoftDeleted) undoCancellation(tenant);
+}
+
+/** Cleans an { add, remove } override pair; keys already saved on the gym stay allowed. */
+async function cleanOverrides(raw, saved, findUnknown) {
+    const list = (value) => (Array.isArray(value)
+        ? [...new Set(value.map((entry) => String(entry || "").trim()).filter(Boolean))]
+        : []);
+    const next = { add: list(raw?.add), remove: list(raw?.remove) };
+    const known = new Set([...(saved?.add || []), ...(saved?.remove || [])]);
+    const unknown = await findUnknown([...next.add, ...next.remove].filter((key) => !known.has(key)));
+    return { next, unknown };
+}
+
+async function unknownFeatures(keys) {
+    const candidates = keys.filter((key) => !isKnownFeature(key));
+    if (!candidates.length) return [];
+    const custom = await Feature.find({ key: { $in: candidates } }).select("key").lean();
+    const found = new Set(custom.map((feature) => feature.key));
+    return candidates.filter((key) => !found.has(key));
+}
+
+/** null when any value is not empty or a whole number of 0 or more. */
+function cleanLimitOverrides(raw) {
+    const next = {};
+    for (const key of ["maxMembers", "maxStaff", "maxBranches"]) {
+        const value = raw[key];
+        if (value === null || value === undefined || value === "") {
+            next[key] = null;
+            continue;
+        }
+        const number = Number(value);
+        if (!Number.isInteger(number) || number < 0) return null;
+        next[key] = number;
+    }
+    return next;
+}
 
 /**
  * Measure tenant storage in bytes (local directory or R2 prefix).
@@ -75,6 +140,8 @@ async function getTenants(req, res) {
 
         if (status) {
             filter.status = status;
+            // Cancelling hides a gym everywhere else; this filter is the way back to it.
+            if (status === "cancelled") delete filter.isSoftDeleted;
         }
 
         if (cycle) {
@@ -306,7 +373,7 @@ async function getTenantDetail(req, res) {
                 billingProviderCustomerId: tenant.billingProviderCustomerId,
                 tags: tenant.tags || [],
                 slugHistory: tenant.slugHistory || [],
-                settings: tenant.settings,
+                settings: settingsWithoutSecrets(tenant.settings),
                 createdAt: tenant.createdAt,
                 updatedAt: tenant.updatedAt,
                 isSoftDeleted: tenant.isSoftDeleted,
@@ -645,12 +712,13 @@ async function updateTenantLifecycle(req, res) {
             });
         }
 
-        const tenant = await Tenant.findById(id).populate("planId");
+        const tenant = await populateEntitlement(Tenant.findById(id));
         if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+        const entitlement = entitlementFromTenant(tenant) || tenant.planId;
 
         const beforeState = {
             status: tenant.status,
-            planKey: tenant.planId?.key,
+            planKey: entitlement?.key,
             cycle: tenant.billing?.cycle,
             trialEndsAt: tenant.trialEndsAt,
             slug: tenant.slug,
@@ -665,6 +733,9 @@ async function updateTenantLifecycle(req, res) {
 
         switch (action) {
             case "suspend":
+                if (tenant.isSoftDeleted) {
+                    return res.status(400).json({ message: "This gym is cancelled. Reactivate it before suspending it." });
+                }
                 tenant.status = "suspended";
                 afterState.status = "suspended";
                 break;
@@ -676,9 +747,7 @@ async function updateTenantLifecycle(req, res) {
                 // Undo a cancellation fully: a soft-deleted gym is hidden from the tenant
                 // list and analytics, and rename/billing/purpose refuse it.
                 if (tenant.isSoftDeleted) {
-                    tenant.isSoftDeleted = false;
-                    tenant.softDeletedAt = null;
-                    tenant.purgeScheduledAt = null;
+                    undoCancellation(tenant);
                     afterState.isSoftDeleted = false;
                     afterState.purgeScheduledAt = null;
                 }
@@ -712,19 +781,26 @@ async function updateTenantLifecycle(req, res) {
             }
 
             case "extend_trial": {
-                const days = parseInt(payload.days, 10);
-                if (!days || days <= 0) {
-                    return res.status(400).json({ message: "Valid positive number of days required" });
+                const days = parseTrialDays(payload.days);
+                if (!days) {
+                    return res.status(400).json({ message: `Trial days must be a whole number from 1 to ${MAX_TRIAL_DAYS}` });
                 }
-                const currentEnd = tenant.trialEndsAt && tenant.trialEndsAt > new Date() ? tenant.trialEndsAt : new Date();
-                tenant.trialEndsAt = new Date(currentEnd.getTime() + days * 24 * 60 * 60 * 1000);
-                tenant.status = "trial";
+                if (hasPaidPeriod(tenant)) {
+                    return res.status(400).json({
+                        code: "SUBSCRIPTION_ACTIVE",
+                        message: "This gym has a running subscription, and a trial would replace it. Issue a complimentary grant to add free time.",
+                    });
+                }
+                extendTrial(tenant, days);
                 afterState.trialEndsAt = tenant.trialEndsAt;
                 afterState.status = "trial";
                 break;
             }
 
             case "change_plan": {
+                if (tenant.tenantTypeId) {
+                    return res.status(400).json({ message: "This gym follows a gym type, not a plan. Change its type instead." });
+                }
                 const { newPlanKey, newPlanId } = payload;
                 const newPlan = newPlanKey
                     ? await Plan.findOne({ key: newPlanKey })
@@ -740,40 +816,77 @@ async function updateTenantLifecycle(req, res) {
                 break;
             }
 
+            case "change_type": {
+                const newType = await TenantType.findOne({ key: String(payload.newTypeKey || ""), isActive: true });
+                if (!newType) return res.status(400).json({ message: "Gym type not found" });
+                const { overages } = await assessLimitChange(tenant, { plan: newType });
+                if (overages.length && payload.force !== true) {
+                    return res.status(409).json(overLimitResponse(overages, newType.name));
+                }
+                if (refusedByDeposit(tenant, newType, res)) return;
+                // Role access still on the old type's defaults follows the new type; a customised one stays.
+                const savedAccess = JSON.parse(JSON.stringify(tenant.roleAccess || null));
+                const untouched = isDeepStrictEqual(
+                    savedAccess,
+                    roleAccessFromTypeDefaults(tenant.tenantTypeId?.defaultRoleAccess)
+                );
+                applyDefaultRoleAccess(tenant, newType, { force: untouched });
+                tenant.tenantTypeId = newType._id;
+                afterState.planKey = newType.key;
+                if (overages.length) afterState.overLimits = overages;
+                break;
+            }
+
             case "change_cycle": {
                 const { newCycle } = payload;
                 if (!["monthly", "yearly"].includes(newCycle)) {
                     return res.status(400).json({ message: "Invalid cycle. Must be monthly or yearly." });
                 }
                 tenant.billing.cycle = newCycle;
+                tenant.billing.periodMonths = newCycle === "yearly" ? 12 : 3;
+                tenant.billing.intervalCount = newCycle === "yearly" ? 1 : 3;
                 afterState.cycle = newCycle;
                 break;
             }
 
             case "change_overrides": {
                 if (payload.featureOverrides) {
-                    tenant.featureOverrides = {
-                        add: Array.isArray(payload.featureOverrides.add) ? payload.featureOverrides.add : [],
-                        remove: Array.isArray(payload.featureOverrides.remove) ? payload.featureOverrides.remove : [],
-                    };
+                    const { next, unknown } = await cleanOverrides(
+                        payload.featureOverrides, beforeState.featureOverrides, unknownFeatures
+                    );
+                    if (unknown.length) {
+                        return res.status(400).json({ code: "INVALID_FEATURE", message: `Unknown feature key: ${unknown.join(", ")}` });
+                    }
+                    tenant.featureOverrides = next;
                     tenant.markModified("featureOverrides");
                     afterState.featureOverrides = tenant.featureOverrides;
                 }
                 if (payload.roleOverrides) {
-                    tenant.roleOverrides = payload.roleOverrides;
-                    afterState.roleOverrides = payload.roleOverrides;
+                    const { next, unknown } = await cleanOverrides(
+                        payload.roleOverrides, beforeState.roleOverrides,
+                        async (roles) => roles.filter((role) => !STAFF_ROLES.includes(role))
+                    );
+                    if (unknown.length) {
+                        return res.status(400).json({ code: "INVALID_ROLE", message: `Unknown role: ${unknown.join(", ")}` });
+                    }
+                    tenant.roleOverrides = next;
+                    afterState.roleOverrides = next;
                 }
                 if (payload.limitOverrides) {
+                    const limitOverrides = cleanLimitOverrides(payload.limitOverrides);
+                    if (!limitOverrides) {
+                        return res.status(400).json({ message: "Limits must be whole numbers of 0 or more, or empty" });
+                    }
                     const { overages } = await assessLimitChange(tenant, {
-                        plan: tenant.planId,
-                        limitOverrides: payload.limitOverrides,
+                        plan: entitlement,
+                        limitOverrides,
                     });
                     if (overages.length && payload.force !== true) {
                         return res.status(409).json(overLimitResponse(overages));
                     }
                     if (overages.length) afterState.overLimits = overages;
-                    tenant.limitOverrides = payload.limitOverrides;
-                    afterState.limitOverrides = payload.limitOverrides;
+                    tenant.limitOverrides = limitOverrides;
+                    afterState.limitOverrides = limitOverrides;
                 }
                 break;
             }
@@ -855,12 +968,20 @@ async function updateTenantLifecycle(req, res) {
 
             case "transfer_ownership": {
                 const { newOwnerUserId } = payload;
-                const newOwner = await User.findOne({ _id: newOwnerUserId, tenantId: tenant._id });
+                const newOwner = await User.findOne(staffScopeFilter(tenant._id, { _id: newOwnerUserId }));
                 if (!newOwner) {
                     return res.status(400).json({ message: "New owner user not found in this gym" });
                 }
-                newOwner.role = "Owner";
+                if (newOwner.isBlocked) {
+                    return res.status(400).json({ message: "This account is locked or suspended. Unlock it before making it the owner." });
+                }
+                upsertMembership(newOwner, { tenantId: tenant._id, role: "Owner", canAccessAllLocations: true });
+                newOwner.featureAccess = { grants: [], revokes: [] };
+                newOwner.accessOverrides = { add: [], remove: [] };
+                syncLegacyFields(newOwner);
+                bumpTokenVersion(newOwner);
                 await newOwner.save();
+                invalidateAuthContext({ userId: newOwner._id, tenantId: tenant._id });
                 tenant.ownerUserId = newOwner._id;
                 afterState.ownerUserId = newOwner._id.toString();
                 break;
@@ -994,6 +1115,10 @@ async function bulkTenantActions(req, res) {
             return res.status(400).json({ message: "action and non-empty tenantIds array are required" });
         }
 
+        if (!BULK_ACTIONS.includes(action)) {
+            return res.status(400).json({ message: `Unknown bulk action: ${action}` });
+        }
+
         // Hard cap on batch size
         const MAX_BATCH_SIZE = 100;
         if (tenantIds.length > MAX_BATCH_SIZE) {
@@ -1006,7 +1131,14 @@ async function bulkTenantActions(req, res) {
             return res.status(400).json({ message: "Mandatory 'reason' required to execute bulk action" });
         }
 
-        const tenants = await Tenant.find({ _id: { $in: tenantIds } }).select("name slug status trialEndsAt ownerUserId");
+        const trialDays = action === "extend_trial" ? parseTrialDays(payload.days) : null;
+        if (action === "extend_trial" && !previewOnly && !trialDays) {
+            return res.status(400).json({ message: `Trial days must be a whole number from 1 to ${MAX_TRIAL_DAYS}` });
+        }
+
+        const tenants = await Tenant.find({ _id: { $in: tenantIds } }).select(
+            "name slug status trialEndsAt ownerUserId currentPeriodEnd dunning isSoftDeleted softDeletedAt purgeScheduledAt"
+        );
 
         if (previewOnly) {
             return res.json({
@@ -1020,15 +1152,17 @@ async function bulkTenantActions(req, res) {
 
         // Execute bulk action
         let modifiedCount = 0;
+        const skipped = [];
         for (const t of tenants) {
-            if (action === "extend_trial" && payload.days) {
-                const days = parseInt(payload.days, 10);
-                const current = t.trialEndsAt && t.trialEndsAt > new Date() ? t.trialEndsAt : new Date();
-                t.trialEndsAt = new Date(current.getTime() + days * 24 * 60 * 60 * 1000);
-                t.status = "trial";
+            if (action === "extend_trial" ? hasPaidPeriod(t) : t.isSoftDeleted) {
+                skipped.push(t.name);
+                continue;
+            }
+            if (action === "extend_trial") {
+                extendTrial(t, trialDays);
                 await t.save();
                 modifiedCount++;
-            } else if (action === "suspend") {
+            } else {
                 t.status = "suspended";
                 await t.save();
                 modifiedCount++;
@@ -1052,8 +1186,12 @@ async function bulkTenantActions(req, res) {
         }
 
         res.json({
-            message: `Bulk ${action} executed successfully on ${modifiedCount} tenants`,
+            message: `Bulk ${action} executed successfully on ${modifiedCount} tenants`
+                + (skipped.length
+                    ? `. Skipped ${skipped.join(", ")}: ${action === "extend_trial" ? "subscription is running" : "already cancelled"}`
+                    : ""),
             modifiedCount,
+            skipped,
         });
     } catch (err) {
         logger.error("platform", "bulkTenantActions error", { error: err.message });
@@ -1125,6 +1263,17 @@ async function updateTenantName(req, res) {
     }
 }
 
+/** The gym's open deposit follows its new price; answers 400 when the money paid already covers it. */
+function refusedByDeposit(tenant, tenantType, res) {
+    const { amount } = resolveAmountDue(tenant, tenantType);
+    if (rebaseOpenDeposit(tenant, { requiredAmount: amount })) return false;
+    res.status(400).json({
+        code: "DEPOSIT_COVERS_PRICE",
+        message: `This gym already paid a deposit of ${tenant.billing.deposit.paidAmount} EGP, which covers the new price of ${amount} EGP. Settle or refund the deposit first.`,
+    });
+    return true;
+}
+
 /**
  * Update tenant billing period and/or per-tenant price override.
  * PATCH /api/platform/tenants/:id/billing
@@ -1168,6 +1317,7 @@ async function updateTenantBilling(req, res) {
             }
         }
 
+        if (refusedByDeposit(tenant, tenant.tenantTypeId, res)) return;
         tenant.markModified("billing");
         await tenant.save();
         invalidateTenantCache(tenant._id, "tenant");

@@ -191,8 +191,8 @@ router.post("/users/:id/revoke-sessions", requirePlatformPermission(PERMISSIONS.
 router.get("/features", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cacheResponse({ ttlSeconds: 600, scope: "platform", tags: ["platform:plans"] }), getFeatures);
 router.get("/module-groups", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cacheResponse({ ttlSeconds: 600, scope: "platform", tags: ["platform:plans"] }), getModuleGroups);
 router.get("/roles", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cacheResponse({ ttlSeconds: 600, scope: "platform", tags: ["platform:plans"] }), getRoles);
-router.post("/features", requirePlatformPermission(PERMISSIONS.FEATURES_MANAGE), autoInvalidate(["plans", "entitlements"], "platform"), createFeature);
-router.patch("/features/:id", requirePlatformPermission(PERMISSIONS.FEATURES_MANAGE), autoInvalidate(["plans", "entitlements"], "platform"), updateFeature);
+router.post("/features", requirePlatformPermission(PERMISSIONS.FEATURES_MANAGE), autoInvalidate(["plans", "tenants", "entitlements"], "platform"), createFeature);
+router.patch("/features/:id", requirePlatformPermission(PERMISSIONS.FEATURES_MANAGE), autoInvalidate(["plans", "tenants", "entitlements"], "platform"), updateFeature);
 
 router.get("/plans", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cacheResponse({ ttlSeconds: 600, scope: "platform", tags: ["platform:plans"] }), getPlans);
 router.post("/plans", requirePlatformPermission(PERMISSIONS.PLANS_MANAGE), autoInvalidate(["plans", "entitlements"], "platform"), createPlan);
@@ -237,29 +237,29 @@ router.get("/tenants", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cach
 router.post("/tenants", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants", "analytics"], "platform"), onboardTenant);
 router.get("/tenants/:id", requirePlatformPermission(PERMISSIONS.TENANTS_READ), cacheResponse({ ttlSeconds: 60, scope: "platform", tags: ["platform:tenants"] }), getTenantDetail);
 router.get("/tenants/:id/staff", requirePlatformPermission(PERMISSIONS.TENANTS_READ), listTenantStaff);
-router.post("/tenants/:id/staff", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), createTenantStaff);
-router.post("/tenants/:id/staff/:userId/resend-invite", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), resendTenantStaffInvite);
+router.post("/tenants/:id/staff", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), createTenantStaff);
+router.post("/tenants/:id/staff/:userId/resend-invite", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), resendTenantStaffInvite);
 router.get("/tenants/:id/staff/:userId/access", requirePlatformPermission(PERMISSIONS.TENANTS_READ), getTenantStaffAccess);
-router.patch("/tenants/:id/staff/:userId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), updateTenantStaff);
-router.put("/tenants/:id/staff/:userId/access", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), updateTenantStaffAccess);
-router.delete("/tenants/:id/staff/:userId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), deleteTenantStaff);
-router.patch("/tenants/:id/staff/:userId/lock", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), lockTenantStaff);
-router.patch("/tenants/:id/staff/:userId/suspend", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), suspendTenantStaff);
-router.patch("/tenants/:id/staff/:userId/unlock", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), unlockTenantStaff);
+router.patch("/tenants/:id/staff/:userId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantStaff);
+router.put("/tenants/:id/staff/:userId/access", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantStaffAccess);
+router.delete("/tenants/:id/staff/:userId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), deleteTenantStaff);
+router.patch("/tenants/:id/staff/:userId/lock", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), lockTenantStaff);
+router.patch("/tenants/:id/staff/:userId/suspend", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), suspendTenantStaff);
+router.patch("/tenants/:id/staff/:userId/unlock", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), unlockTenantStaff);
 router.get("/tenants/:id/role-access", requirePlatformPermission(PERMISSIONS.TENANTS_READ), getTenantRoleAccess);
-router.put("/tenants/:id/role-access/:role", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), updateTenantRoleAccess);
+router.put("/tenants/:id/role-access/:role", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantRoleAccess);
 
 router.get("/tenants/:id/locations", requirePlatformPermission(PERMISSIONS.TENANTS_READ), listTenantLocations);
-router.post("/tenants/:id/locations", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), createTenantLocation);
-router.patch("/tenants/:id/locations/:locationId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), updateTenantLocation);
-router.delete("/tenants/:id/locations/:locationId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), deleteTenantLocation);
+router.post("/tenants/:id/locations", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), createTenantLocation);
+router.patch("/tenants/:id/locations/:locationId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantLocation);
+router.delete("/tenants/:id/locations/:locationId", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), deleteTenantLocation);
 router.patch("/tenants/:id/lifecycle", requirePlatformPermission(PERMISSIONS.TENANTS_LIFECYCLE), autoInvalidate(["tenants", "analytics"], "platform"), updateTenantLifecycle);
 router.patch("/tenants/:id/name", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), validate(updateTenantNameSchema), updateTenantName);
 router.patch("/tenants/:id/purpose", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantPurpose);
 router.patch("/tenants/:id/billing", requirePlatformPermission(PERMISSIONS.TENANTS_WRITE), autoInvalidate(["tenants"], "platform"), updateTenantBilling);
-router.post("/tenants/:id/notes", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), addTenantNote);
-router.delete("/tenants/:id/notes/:noteId", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), deleteTenantNote);
-router.patch("/tenants/:id/tags", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), updateTenantTags);
+router.post("/tenants/:id/notes", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), autoInvalidate(["tenants"], "platform"), addTenantNote);
+router.delete("/tenants/:id/notes/:noteId", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), autoInvalidate(["tenants"], "platform"), deleteTenantNote);
+router.patch("/tenants/:id/tags", requirePlatformPermission(PERMISSIONS.TENANTS_NOTES), autoInvalidate(["tenants"], "platform"), updateTenantTags);
 router.post("/tenants/bulk", requirePlatformPermission(PERMISSIONS.TENANTS_LIFECYCLE), autoInvalidate(["tenants", "analytics"], "platform"), bulkTenantActions);
 router.post("/tenants/:id/impersonate", requirePlatformPermission(PERMISSIONS.SUPPORT_IMPERSONATE_READ), createImpersonationSession);
 

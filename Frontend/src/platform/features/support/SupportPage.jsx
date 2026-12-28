@@ -54,7 +54,7 @@ export default function SupportPage() {
 
   // Queries
   const { data: tenantsPayload, isLoading: tenantsLoading } = useQuery({
-    queryKey: ["platform", "tenants-select"],
+    queryKey: ["platform", "support-tenants"],
     queryFn: () =>
       apiGetTenants({ limit: 200 }).then((r) => ({
         tenants: r.data?.tenants || [],

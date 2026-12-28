@@ -7,6 +7,7 @@ const AuditLog = require("../models/AuditLog");
 const logger = require("../utils/logger");
 const { runWithTenant } = require("../context/tenantContext");
 const sequence = require("../utils/sequence");
+const { populateEntitlement, entitlementFromTenant } = require("../utils/entitlementLoader");
 const { serializeLocation: serializeBranch } = require("../utils/locationScope");
 const { defaultModeFromTenant } = require("../utils/checkInMode");
 const {
@@ -22,16 +23,16 @@ function isObjectId(value) {
 
 async function findTenant(id) {
     if (!isObjectId(id)) return null;
-    return Tenant.findById(id).populate("planId");
+    return populateEntitlement(Tenant.findById(id));
 }
 
 function buildQuota(tenant, branchCount) {
-    const plan = tenant?.planId?.features || tenant?.planId?.limits ? tenant.planId : null;
+    const plan = entitlementFromTenant(tenant);
     const features = getEffectiveFeatures(tenant, plan);
     const limits = getEffectiveLimits(tenant, plan);
     const maxBranches = limits.maxBranches != null ? limits.maxBranches : 1;
     const multiBranchesEnabled = features.includes("multi_branches");
-    const overByLimit = branchCount > maxBranches;
+    const overByLimit = maxBranches > 0 && branchCount > maxBranches;
     const overWithoutMulti = !multiBranchesEnabled && branchCount > 1;
     const overQuota = overByLimit || overWithoutMulti;
 
